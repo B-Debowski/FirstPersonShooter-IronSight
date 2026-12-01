@@ -10,7 +10,9 @@ namespace IronSight.Networking
     public enum MatchMode : byte
     {
         Deathmatch = 0,
-        GunGame = 1
+        GunGame = 1,
+        TeamDeathmatch = 2,
+        LaptopCapture = 3
     }
 
     public enum PacketType : byte
@@ -33,13 +35,15 @@ namespace IronSight.Networking
         PunchHello = 16,
         WeaponDropSpawn = 17,
         WeaponDropPickupRequest = 18,
-        WeaponDropPickupGranted = 19
+        WeaponDropPickupGranted = 19,
+        TeamChangeRequest = 20
     }
 
     public struct PlayerNetState
     {
         public byte PlayerId;
         public string Name;
+        public byte Team;
         public Vector3 Position;
         public float Yaw;
         public float Pitch;
@@ -70,13 +74,14 @@ namespace IronSight.Networking
         private const byte Magic0 = (byte)'I';
         private const byte Magic1 = (byte)'S';
 
-        public static byte[] BuildConnectRequest(uint reliableSeq, string playerName)
+        public static byte[] BuildConnectRequest(uint reliableSeq, string playerName, byte preferredTeam = 0)
         {
             using var ms = new MemoryStream(64);
             using var bw = new BinaryWriter(ms, Encoding.UTF8);
             WriteHeader(bw, PacketType.ConnectRequest, reliableSeq);
             bw.Write(ProtocolVersion);
             bw.Write(playerName ?? "Player");
+            bw.Write(preferredTeam);
             return ms.ToArray();
         }
 
@@ -170,6 +175,11 @@ namespace IronSight.Networking
             uint serverTick,
             ushort targetKills,
             MatchMode mode,
+            ushort blueScore,
+            ushort redScore,
+            byte laptopSpotIndex,
+            byte laptopCapTeam,
+            float laptopProgress,
             List<PlayerNetState> players,
             List<SpawnerNetState> spawners)
         {
@@ -179,6 +189,11 @@ namespace IronSight.Networking
             bw.Write(serverTick);
             bw.Write(targetKills);
             bw.Write((byte)mode);
+            bw.Write(blueScore);
+            bw.Write(redScore);
+            bw.Write(laptopSpotIndex);
+            bw.Write(laptopCapTeam);
+            bw.Write(laptopProgress);
 
             byte pCount = (byte)Mathf.Min(players.Count, 255);
             bw.Write(pCount);
@@ -187,6 +202,7 @@ namespace IronSight.Networking
                 PlayerNetState p = players[i];
                 bw.Write(p.PlayerId);
                 bw.Write(p.Name ?? "Player");
+                bw.Write(p.Team);
                 WriteVector3(bw, p.Position);
                 bw.Write(p.Yaw);
                 bw.Write(p.Pitch);
@@ -342,6 +358,15 @@ namespace IronSight.Networking
             bw.Write(playerId);
             bw.Write(dropId);
             bw.Write((byte)weapon);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildTeamChangeRequest(uint reliableSeq, byte desiredTeam)
+        {
+            using var ms = new MemoryStream(12);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.TeamChangeRequest, reliableSeq);
+            bw.Write(desiredTeam);
             return ms.ToArray();
         }
 

@@ -180,6 +180,18 @@ namespace IronSight.Weapons
                     sightPoint = AddAnchor(root, "SightPoint", new Vector3(0f, 0.078f, 0.04f));
                     muzzlePoint = AddAnchor(root, "MuzzlePoint", new Vector3(0f, 0.028f, 0.85f));
                     break;
+
+                case WeaponId.Katana:
+                    // Oni Katana: wrapped handle (tsuka), gold guard (tsuba), long curved steel blade + crimson edge accent
+                    AddCyl(root, "GripTsuka", new Vector3(0f, -0.05f, -0.06f), new Vector3(0.032f, 0.14f, 0.038f), polymer, withColliders, new Vector3(68f, 0f, 0f));
+                    AddCyl(root, "TsubaGuard", new Vector3(0f, 0.01f, 0.06f), new Vector3(0.088f, 0.008f, 0.088f), goldGlow, withColliders, new Vector3(68f, 0f, 0f));
+                    AddBox(root, "BladeBase", new Vector3(0f, 0.13f, 0.34f), new Vector3(0.010f, 0.036f, 0.56f), chrome, withColliders, new Vector3(-22f, 0f, 0f));
+                    AddBox(root, "BladeTip", new Vector3(0f, 0.26f, 0.67f), new Vector3(0.008f, 0.030f, 0.20f), chrome, withColliders, new Vector3(-26f, 0f, 0f));
+                    AddBox(root, "BladeAccent", new Vector3(0f, 0.12f, 0.34f), new Vector3(0.012f, 0.008f, 0.54f), accent, withColliders, new Vector3(-22f, 0f, 0f));
+                    magazinePart = AddAnchor(root, "Magazine", Vector3.zero);
+                    sightPoint = AddAnchor(root, "SightPoint", new Vector3(0f, 0.06f, 0.05f));
+                    muzzlePoint = AddAnchor(root, "MuzzlePoint", new Vector3(0f, 0.28f, 0.74f));
+                    break;
             }
 
             return root;

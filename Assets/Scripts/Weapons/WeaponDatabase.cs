@@ -14,7 +14,8 @@ namespace IronSight.Weapons
         AssaultRifle = 6,
         LMG = 7,
         DMR = 8,
-        Sniper = 9
+        Sniper = 9,
+        Katana = 10
     }
 
     public sealed class WeaponSpec
@@ -25,6 +26,7 @@ namespace IronSight.Weapons
         public int BaseDamage;
         public float FireInterval;
         public bool IsAutomatic;
+        public bool IsMelee;
         public int MagazineSize;
         public int StartReserveAmmo;
         public float ReloadDuration;
@@ -350,6 +352,35 @@ namespace IronSight.Weapons
                     RecoilYaw = 0.75f,
                     HasSniperScope = true,
                     AccentColor = new Color(0.85f, 0.45f, 1.0f)
+                }
+            },
+            {
+                WeaponId.Katana,
+                new WeaponSpec
+                {
+                    Id = WeaponId.Katana,
+                    DisplayName = "Oni Katana",
+                    ShortTag = "KATANA",
+                    BaseDamage = 35, // 35 x 3 = 105 (kills in 3 hits; 70 headshot = 2 hits!)
+                    FireInterval = 0.44f,
+                    IsAutomatic = false,
+                    IsMelee = true,
+                    MagazineSize = 1,
+                    StartReserveAmmo = 999,
+                    ReloadDuration = 0.5f,
+                    BaseSpread = 0f,
+                    AdsSpreadMultiplier = 1f,
+                    PelletsPerShot = 1,
+                    MaxRange = 3.2f,
+                    FalloffStart = 3.2f,
+                    FalloffEnd = 3.2f,
+                    FalloffMinFactor = 1.0f,
+                    MoveSpeedMultiplier = 1.18f,
+                    AdsFov = 72f,
+                    RecoilPitch = 1.2f,
+                    RecoilYaw = 1.0f,
+                    HasSniperScope = false,
+                    AccentColor = new Color(0.95f, 0.22f, 0.26f)
                 }
             }
         };

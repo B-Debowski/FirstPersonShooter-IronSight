@@ -19,10 +19,23 @@ namespace IronSight.Networking
         Client
     }
 
+    public struct WorldSnapshotMeta
+    {
+        public uint Tick;
+        public ushort TargetKills;
+        public MatchMode Mode;
+        public ushort BlueScore;
+        public ushort RedScore;
+        public byte LaptopSpotIndex;
+        public byte LaptopCapturingTeam;
+        public float LaptopProgress;
+    }
+
     public sealed class RemotePeerInfo
     {
         public byte PlayerId;
         public string Name;
+        public byte PreferredTeam;
         public IPEndPoint EndPoint;
         public double LastHeardTime;
         public uint LastInputSeq;
@@ -86,6 +99,7 @@ namespace IronSight.Networking
         private double _nextConnectRetryTime;
         private int _connectAttempts;
         private string _pendingClientName;
+        private byte _pendingPreferredTeam;
         private uint _nextReliableSeq = 1;
         private uint _nextStateSeq = 1;
         private uint _lastServerSnapshotTick;
@@ -101,7 +115,8 @@ namespace IronSight.Networking
         public event Action<byte, WeaponId, Vector3, Vector3, bool> OnClientFireEvent;
         public event Action<byte, byte> OnClientPickupRequest;
         public event Action<byte, uint> OnClientDropPickupRequest;
-        public event Action<uint, ushort, MatchMode, List<PlayerNetState>, List<SpawnerNetState>> OnWorldSnapshot;
+        public event Action<byte, byte> OnClientTeamChangeRequest;
+        public event Action<WorldSnapshotMeta, List<PlayerNetState>, List<SpawnerNetState>> OnWorldSnapshot;
         public event Action<byte, byte, WeaponId, ushort, bool, Vector3, Vector3, byte> OnDamageFeedback;
         public event Action<byte, string, byte, string, WeaponId, bool, ushort, ushort> OnKillEvent;
         public event Action<byte, byte, WeaponId> OnWeaponPickupGranted;
@@ -201,7 +216,7 @@ namespace IronSight.Networking
             }
         }
 
-        public bool StartClient(string hostAddress, int port, string playerName, out string error, int localBindPort = 0)
+        public bool StartClient(string hostAddress, int port, string playerName, out string error, int localBindPort = 0, byte preferredTeam = 0)
         {
             Shutdown();
             error = null;
@@ -229,6 +244,7 @@ namespace IronSight.Networking
                 _hostEndPoint = targetEp;
                 _hostLastHeardTime = Time.realtimeSinceStartupAsDouble;
                 _pendingClientName = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName;
+                _pendingPreferredTeam = preferredTeam;
                 IsConnectedToHost = false;
                 _connectAttempts = 0;
                 _nextConnectRetryTime = 0;
@@ -502,6 +518,7 @@ namespace IronSight.Networking
             {
                 ushort ver = br.ReadUInt16();
                 string pName = br.ReadString();
+                byte prefTeam = br.BaseStream.Position < br.BaseStream.Length ? br.ReadByte() : (byte)0;
                 if (ver != UdpPacket.ProtocolVersion)
                 {
                     SendReliable(UdpPacket.BuildConnectReject(NextSeq(), "Protocol version mismatch."), sender);
@@ -529,6 +546,7 @@ namespace IronSight.Networking
                 {
                     PlayerId = newId,
                     Name = Core.GameSettings.SanitizeName(pName),
+                    PreferredTeam = prefTeam,
                     EndPoint = sender,
                     LastHeardTime = now
                 };
@@ -596,6 +614,13 @@ namespace IronSight.Networking
                     OnClientDropPickupRequest?.Invoke(peer.PlayerId, dropId);
                     break;
                 }
+
+                case PacketType.TeamChangeRequest:
+                {
+                    byte desiredTeam = br.ReadByte();
+                    OnClientTeamChangeRequest?.Invoke(peer.PlayerId, desiredTeam);
+                    break;
+                }
             }
         }
 
@@ -648,8 +673,17 @@ namespace IronSight.Networking
                     if (tick <= _lastServerSnapshotTick && _lastServerSnapshotTick - tick < 10000) return;
                     _lastServerSnapshotTick = tick;
 
-                    ushort targetKills = br.ReadUInt16();
-                    MatchMode mode = (MatchMode)br.ReadByte();
+                    var meta = new WorldSnapshotMeta
+                    {
+                        Tick = tick,
+                        TargetKills = br.ReadUInt16(),
+                        Mode = (MatchMode)br.ReadByte(),
+                        BlueScore = br.ReadUInt16(),
+                        RedScore = br.ReadUInt16(),
+                        LaptopSpotIndex = br.ReadByte(),
+                        LaptopCapturingTeam = br.ReadByte(),
+                        LaptopProgress = br.ReadSingle()
+                    };
                     byte pCount = br.ReadByte();
                     var players = new List<PlayerNetState>(pCount);
                     for (int i = 0; i < pCount; i++)
@@ -658,6 +692,7 @@ namespace IronSight.Networking
                         {
                             PlayerId = br.ReadByte(),
                             Name = br.ReadString(),
+                            Team = br.ReadByte(),
                             Position = UdpPacket.ReadVector3(br),
                             Yaw = br.ReadSingle(),
                             Pitch = br.ReadSingle(),
@@ -686,7 +721,7 @@ namespace IronSight.Networking
                         });
                     }
 
-                    OnWorldSnapshot?.Invoke(tick, targetKills, mode, players, spawners);
+                    OnWorldSnapshot?.Invoke(meta, players, spawners);
                     break;
                 }
 
@@ -790,10 +825,22 @@ namespace IronSight.Networking
             SendReliable(pkt, seq, _hostEndPoint);
         }
 
-        public void BroadcastWorldSnapshot(uint tick, ushort targetKills, MatchMode mode, List<PlayerNetState> players, List<SpawnerNetState> spawners)
+        public void SendClientTeamChangeRequest(byte desiredTeam)
+        {
+            if (Role != NetworkRole.Client || !IsConnectedToHost || _hostEndPoint == null) return;
+            uint seq = NextSeq();
+            byte[] pkt = UdpPacket.BuildTeamChangeRequest(seq, desiredTeam);
+            SendReliable(pkt, seq, _hostEndPoint);
+        }
+
+        public void BroadcastWorldSnapshot(WorldSnapshotMeta meta, List<PlayerNetState> players, List<SpawnerNetState> spawners)
         {
             if (Role != NetworkRole.Host || _peersById.Count == 0) return;
-            byte[] pkt = UdpPacket.BuildWorldSnapshot(tick, targetKills, mode, players, spawners);
+            byte[] pkt = UdpPacket.BuildWorldSnapshot(
+                meta.Tick, meta.TargetKills, meta.Mode,
+                meta.BlueScore, meta.RedScore,
+                meta.LaptopSpotIndex, meta.LaptopCapturingTeam, meta.LaptopProgress,
+                players, spawners);
             foreach (RemotePeerInfo peer in _peersById.Values)
             {
                 SendRaw(pkt, peer.EndPoint);
@@ -871,7 +918,7 @@ namespace IronSight.Networking
             _connectAttempts++;
             _nextConnectRetryTime = Time.realtimeSinceStartupAsDouble + 0.55;
             uint seq = NextSeq();
-            byte[] pkt = UdpPacket.BuildConnectRequest(seq, _pendingClientName);
+            byte[] pkt = UdpPacket.BuildConnectRequest(seq, _pendingClientName, _pendingPreferredTeam);
             SendReliable(pkt, seq, _hostEndPoint);
         }
 

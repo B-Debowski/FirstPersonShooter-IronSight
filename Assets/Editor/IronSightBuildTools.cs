@@ -4,6 +4,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using IronSight.Core;
 using IronSight.Map;
 using IronSight.Networking;
 using IronSight.Player;
@@ -60,16 +61,19 @@ namespace IronSight.Editor
                 if (bodyNear <= 0 || headNear != bodyNear * 2 || headFar != bodyFar * 2)
                     throw new Exception($"Headshot 2x check failed for {spec.Id}");
             }
-            if (weaponCount != 10)
-                throw new Exception($"Expected 10 weapons, found {weaponCount}");
+            if (weaponCount != 11)
+                throw new Exception($"Expected 11 weapons (10 guns + Katana), found {weaponCount}");
             if (WeaponDatabase.GunGameOrder.Length != 10)
                 throw new Exception($"Expected 10 GunGameOrder weapons, found {WeaponDatabase.GunGameOrder.Length}");
+            int katanaDmg = WeaponDatabase.ComputeDamage(WeaponId.Katana, false, 1f);
+            if (katanaDmg * 3 < 100 || katanaDmg * 2 >= 100)
+                throw new Exception($"Katana should kill in exactly 3 body hits, got {katanaDmg}");
             if (WeaponDatabase.ComputeDamage(WeaponId.Sniper, true, 240f) < 100)
                 throw new Exception("Sniper headshot must 1-shot at max range!");
             if (WeaponDatabase.ComputeDamage(WeaponId.Shotgun, false, 15f) >= WeaponDatabase.ComputeDamage(WeaponId.Shotgun, false, 2f))
                 throw new Exception("Shotgun damage must fall off at distance!");
 
-            // 2. Verify WeaponModelBuilder for all 10 weapons (muzzle + ADS sight + mag)
+            // 2. Verify WeaponModelBuilder for all 11 weapons (muzzle + ADS sight + mag)
             foreach (WeaponSpec spec in WeaponDatabase.All())
             {
                 GameObject gun = WeaponModelBuilder.BuildModel(spec.Id, false, out Transform muzzle, out Transform sight, out Transform mag);
@@ -78,12 +82,14 @@ namespace IronSight.Editor
                 UnityEngine.Object.DestroyImmediate(gun);
             }
 
-            // 3. Verify ArenaMapBuilder & distinct spawner positions
+            // 3. Verify ArenaMapBuilder, distinct spawner positions, and 3 Laptop Capture spots
             ArenaMapBuilder.BuildArena();
             if (ArenaMapBuilder.SpawnPoints.Count < 8)
                 throw new Exception("Expected at least 8 spawn points.");
-            if (WeaponSpawner.AllSpawners.Count < 5)
-                throw new Exception("Expected at least 5 weapon spawners.");
+            if (ArenaMapBuilder.LaptopSpawnPoints.Count != 3)
+                throw new Exception("Expected 3 LaptopSpawnPoints.");
+            if (WeaponSpawner.AllSpawners.Count < 11)
+                throw new Exception("Expected at least 11 weapon spawners.");
 
             var seenPositions = new HashSet<Vector3>();
             var seenWeapons = new HashSet<WeaponId>();
@@ -133,7 +139,7 @@ namespace IronSight.Editor
             if (arena != null) UnityEngine.Object.DestroyImmediate(arena);
             WeaponSpawner.AllSpawners.Clear();
 
-            Debug.Log("[IronSight] ALL VERIFICATION CHECKS PASSED (5 weapons, 2x headshots, map spawners, hitboxes, UDP loopback).");
+            Debug.Log("[IronSight] ALL VERIFICATION CHECKS PASSED (11 weapons + Katana, 2x headshots, 2-zone hitboxes, 3 Laptop spots, UDP loopback).");
         }
 
         private static void VerifyUdpLoopback()
@@ -164,7 +170,7 @@ namespace IronSight.Editor
                 new SpawnerNetState { SpawnerId = 1, IsAvailable = false, RespawnRemaining = 6.5f }
             };
 
-            byte[] snap = UdpPacket.BuildWorldSnapshot(42, 15, MatchMode.GunGame, players, spawners);
+            byte[] snap = UdpPacket.BuildWorldSnapshot(42, 15, MatchMode.LaptopCapture, 2, 1, 2, 1, 0.5f, players, spawners);
             if (!UdpPacket.TryReadHeader(snap, snap.Length, out PacketType pType, out uint relSeq, out var br))
                 throw new Exception("Failed to parse WorldSnapshot header.");
             using (br)
@@ -174,8 +180,13 @@ namespace IronSight.Editor
                 uint tick = br.ReadUInt32();
                 ushort tk = br.ReadUInt16();
                 MatchMode mode = (MatchMode)br.ReadByte();
+                ushort bScore = br.ReadUInt16();
+                ushort rScore = br.ReadUInt16();
+                byte lapSpot = br.ReadByte();
+                byte lapTeam = br.ReadByte();
+                float lapProg = br.ReadSingle();
                 byte pc = br.ReadByte();
-                if (tick != 42 || tk != 15 || mode != MatchMode.GunGame || pc != 1)
+                if (tick != 42 || tk != 15 || mode != MatchMode.LaptopCapture || bScore != 2 || rScore != 1 || lapSpot != 2 || lapTeam != 1 || Mathf.Abs(lapProg - 0.5f) > 0.01f || pc != 1)
                     throw new Exception("WorldSnapshot payload mismatch.");
             }
 

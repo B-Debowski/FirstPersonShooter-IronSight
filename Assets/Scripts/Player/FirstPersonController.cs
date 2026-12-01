@@ -62,6 +62,7 @@ namespace IronSight.Player
         private float _bobPhase;
         private float _gunKickZ;
         private float _gunKickRot;
+        private float _meleeSlashTimer;
         private float _netSendTimer;
 
         private readonly WeaponSlotState[] _slots = new WeaponSlotState[2];
@@ -109,11 +110,31 @@ namespace IronSight.Player
             _cam.nearClipPlane = 0.04f;
             _cam.fieldOfView = GameSettings.FieldOfView;
 
+            // Clean up any leftover ViewmodelRoot from previous matches so weapons NEVER stack
+            for (int i = _cam.transform.childCount - 1; i >= 0; i--)
+            {
+                Transform child = _cam.transform.GetChild(i);
+                if (child.name == "ViewmodelRoot")
+                {
+                    child.gameObject.SetActive(false);
+                    Destroy(child.gameObject);
+                }
+            }
+
             _viewmodelRoot = new GameObject("ViewmodelRoot").transform;
             _viewmodelRoot.SetParent(_cam.transform, false);
             _viewmodelRoot.localPosition = new Vector3(0.24f, -0.22f, 0.44f);
 
             ResetLoadout();
+        }
+
+        private void OnDestroy()
+        {
+            if (_viewmodelRoot != null)
+            {
+                _viewmodelRoot.gameObject.SetActive(false);
+                Destroy(_viewmodelRoot.gameObject);
+            }
         }
 
         public void ResetLoadout()
@@ -331,13 +352,17 @@ namespace IronSight.Player
 
         private void HandleWeaponActions()
         {
-            if (Input.GetKeyDown(KeyCode.Alpha1) && _slots[0] != null) SwitchToSlot(0);
-            if (Input.GetKeyDown(KeyCode.Alpha2)) SwitchToSlot(1);
-
-            float scroll = Input.GetAxisRaw("Mouse ScrollWheel");
-            if (Mathf.Abs(scroll) > 0.01f && _slots[0] != null)
+            bool isGunGame = GameManager.Instance != null && GameManager.Instance.Mode == MatchMode.GunGame;
+            if (!isGunGame)
             {
-                SwitchToSlot(_activeSlot == 0 ? 1 : 0);
+                if (Input.GetKeyDown(KeyCode.Alpha1) && _slots[0] != null) SwitchToSlot(0);
+                if (Input.GetKeyDown(KeyCode.Alpha2)) SwitchToSlot(1);
+
+                float scroll = Input.GetAxisRaw("Mouse ScrollWheel");
+                if (Mathf.Abs(scroll) > 0.01f && _slots[0] != null)
+                {
+                    SwitchToSlot(_activeSlot == 0 ? 1 : 0);
+                }
             }
 
             if (_isReloading && Time.time >= _reloadEndTime)
@@ -345,12 +370,12 @@ namespace IronSight.Player
                 CompleteReload();
             }
 
-            if (Input.GetKeyDown(KeyCode.R) && !_isReloading)
+            if (Input.GetKeyDown(KeyCode.R) && !_isReloading && !CurrentSpec.IsMelee)
             {
                 TryStartReload();
             }
 
-            _isAds = Input.GetMouseButton(1) && !_isReloading;
+            _isAds = Input.GetMouseButton(1) && !_isReloading && !CurrentSpec.IsMelee;
 
             WeaponSpec spec = CurrentSpec;
             bool trigger = spec.IsAutomatic ? Input.GetMouseButton(0) : Input.GetMouseButtonDown(0);
@@ -401,7 +426,7 @@ namespace IronSight.Player
             WeaponSpec spec = CurrentSpec;
             if (slot == null) return;
 
-            if (slot.Mag <= 0)
+            if (!spec.IsMelee && slot.Mag <= 0)
             {
                 _nextFireTime = Time.time + 0.25f;
                 ProceduralAudio.Instance?.PlayEmpty();
@@ -409,16 +434,25 @@ namespace IronSight.Player
                 return;
             }
 
-            slot.Mag--;
+            if (!spec.IsMelee) slot.Mag--;
             _nextFireTime = Time.time + spec.FireInterval;
 
             ProceduralAudio.Instance?.PlayWeaponFire(spec.Id, transform.position, true);
-            _recoilPitch = Mathf.Min(_recoilPitch + spec.RecoilPitch * (_isAds ? 0.8f : 1f), 10f);
-            _recoilYaw += Random.Range(-spec.RecoilYaw, spec.RecoilYaw);
-            _gunKickZ = -0.068f;
-            _gunKickRot = _isAds ? -4.5f : -8f;
-            _muzzleFlashTimer = 0.045f;
-            if (_muzzleFlashSphere != null) _muzzleFlashSphere.SetActive(true);
+
+            if (spec.IsMelee)
+            {
+                _meleeSlashTimer = 0.28f;
+                _gunKickZ = 0.16f;
+            }
+            else
+            {
+                _recoilPitch = Mathf.Min(_recoilPitch + spec.RecoilPitch * (_isAds ? 0.8f : 1f), 10f);
+                _recoilYaw += Random.Range(-spec.RecoilYaw, spec.RecoilYaw);
+                _gunKickZ = -0.068f;
+                _gunKickRot = _isAds ? -4.5f : -8f;
+                _muzzleFlashTimer = 0.045f;
+                if (_muzzleFlashSphere != null) _muzzleFlashSphere.SetActive(true);
+            }
 
             float spread = spec.BaseSpread * (_isAds ? spec.AdsSpreadMultiplier : 1f);
             spread += CurrentSpreadFactor * (_isAds ? 0.0025f : 0.012f);
@@ -430,14 +464,14 @@ namespace IronSight.Player
             if (UdpNetworkManager.Instance != null && UdpNetworkManager.Instance.Role == NetworkRole.Client)
             {
                 UdpNetworkManager.Instance.SendClientFire(spec.Id, origin, shotDir, _isAds);
-                SpawnPredictiveTracers(spec, origin, shotDir);
+                if (!spec.IsMelee) SpawnPredictiveTracers(spec, origin, shotDir);
             }
             else if (GameManager.Instance != null)
             {
                 GameManager.Instance.ServerProcessShot(_avatar.PlayerId, spec.Id, origin, shotDir, _isAds, 0.0);
             }
 
-            if (slot.Mag == 0 && slot.Reserve > 0)
+            if (!spec.IsMelee && slot.Mag == 0 && slot.Reserve > 0)
             {
                 TryStartReload();
             }
@@ -489,15 +523,31 @@ namespace IronSight.Player
                 float bobX = Mathf.Cos(_bobPhase) * 0.008f * CurrentSpreadFactor * bobScale;
                 float bobY = Mathf.Abs(Mathf.Sin(_bobPhase)) * -0.010f * CurrentSpreadFactor * bobScale;
 
-                Vector3 hipOffset = new Vector3(0.24f, -0.22f, 0.44f);
+                Vector3 hipOffset = spec.IsMelee
+                    ? new Vector3(0.28f, -0.26f, 0.42f)
+                    : new Vector3(0.24f, -0.22f, 0.44f);
                 if (_isSprinting) hipOffset += new Vector3(-0.04f, -0.03f, -0.03f);
+
+                float slashPitch = 0f;
+                float slashYaw = 0f;
+                float slashRoll = 0f;
+                if (_meleeSlashTimer > 0f)
+                {
+                    _meleeSlashTimer = Mathf.Max(0f, _meleeSlashTimer - Time.deltaTime);
+                    float s = 1f - (_meleeSlashTimer / 0.28f);
+                    float swing = Mathf.Sin(s * Mathf.PI);
+                    hipOffset += new Vector3(-0.32f * swing, -0.06f * swing, 0.14f * swing);
+                    slashPitch = 42f * swing;
+                    slashYaw = -55f * swing;
+                    slashRoll = 62f * swing;
+                }
 
                 // Calibrate SightPoint to lie directly on the camera center ray (0, 0, eyeDist)
                 Vector3 adsOffset = new Vector3(0.0f, -0.155f, 0.36f);
-                if (_viewmodelSight != null)
+                if (_viewmodelSight != null && !spec.IsMelee)
                 {
                     Vector3 s = _viewmodelSight.localPosition;
-                    float eyeDist = spec.Id == WeaponId.Pistol ? 0.40f : 0.24f;
+                    float eyeDist = (spec.Id == WeaponId.Pistol || spec.Id == WeaponId.HeavyPistol) ? 0.40f : 0.24f;
                     adsOffset = new Vector3(-s.x, -s.y, eyeDist - s.z);
                 }
 
@@ -543,8 +593,11 @@ namespace IronSight.Player
                 _viewmodelRoot.localPosition = Vector3.Lerp(_viewmodelRoot.localPosition, targetPos, 20f * Time.deltaTime);
 
                 float sprintYaw = _isSprinting ? -14f : 0f;
-                Quaternion targetRot = Quaternion.Euler(_gunKickRot + reloadPitch, sprintYaw + reloadYaw, reloadRoll);
-                _viewmodelRoot.localRotation = Quaternion.Slerp(_viewmodelRoot.localRotation, targetRot, 18f * Time.deltaTime);
+                Quaternion targetRot = Quaternion.Euler(
+                    _gunKickRot + reloadPitch + slashPitch,
+                    sprintYaw + reloadYaw + slashYaw,
+                    reloadRoll + slashRoll);
+                _viewmodelRoot.localRotation = Quaternion.Slerp(_viewmodelRoot.localRotation, targetRot, 20f * Time.deltaTime);
 
                 _gunKickZ = Mathf.MoveTowards(_gunKickZ, 0f, 0.45f * Time.deltaTime);
                 _gunKickRot = Mathf.MoveTowards(_gunKickRot, 0f, 55f * Time.deltaTime);
@@ -572,12 +625,21 @@ namespace IronSight.Player
             }
         }
 
-        private void RebuildViewmodel()
+        public void RebuildViewmodel()
         {
-            if (_viewmodelGun != null) Destroy(_viewmodelGun);
+            if (_viewmodelRoot == null) return;
+            for (int i = _viewmodelRoot.childCount - 1; i >= 0; i--)
+            {
+                GameObject old = _viewmodelRoot.GetChild(i).gameObject;
+                old.SetActive(false);
+                Destroy(old);
+            }
+            _viewmodelGun = null;
+
             WeaponId id = CurrentSpec.Id;
             _viewmodelGun = WeaponModelBuilder.BuildModel(id, false, out _viewmodelMuzzle, out _viewmodelSight, out _viewmodelMag);
             _viewmodelGun.transform.SetParent(_viewmodelRoot, false);
+            EconomyManager.ApplyEquippedSkinToModel(_viewmodelGun, id);
             _viewmodelMagBasePos = _viewmodelMag != null ? _viewmodelMag.localPosition : Vector3.zero;
 
             foreach (Renderer r in _viewmodelGun.GetComponentsInChildren<Renderer>())

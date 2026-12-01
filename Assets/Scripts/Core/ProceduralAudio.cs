@@ -74,6 +74,7 @@ namespace IronSight.Core
             _gunClips[WeaponId.LMG] = BuildLayeredGunshot(0.36f, 410f, 78f, 1.04f, 1.08f, 11.5f, 0.064f, 353);
             _gunClips[WeaponId.DMR] = BuildLayeredGunshot(0.48f, 560f, 80f, 1.10f, 1.22f, 9.0f, 0.082f, 488);
             _gunClips[WeaponId.Sniper] = BuildLayeredGunshot(0.74f, 660f, 58f, 1.25f, 1.38f, 5.5f, 0.115f, 505);
+            _gunClips[WeaponId.Katana] = BuildKatanaSlash();
 
             _hitBodyClip = BuildToneBurst(0.06f, 1050f, 680f, 0.55f, 42f);
             _hitHeadshotClip = BuildHeadshotDing();
@@ -310,6 +311,27 @@ namespace IronSight.Core
                 data[i] = (s1 + s2) * 0.36f;
             }
             AudioClip clip = AudioClip.Create("SFX_Chime", count, 1, SampleRate, false);
+            clip.SetData(data, 0);
+            return clip;
+        }
+
+        private static AudioClip BuildKatanaSlash()
+        {
+            float duration = 0.22f;
+            int count = Mathf.CeilToInt(SampleRate * duration);
+            var data = new float[count];
+            var rng = new System.Random(808);
+            float lp = 0f;
+            for (int i = 0; i < count; i++)
+            {
+                float t = (float)i / SampleRate;
+                float env = Mathf.Sin(Mathf.Clamp01(t / duration) * Mathf.PI);
+                float white = (float)rng.NextDouble() * 2f - 1f;
+                lp = Mathf.Lerp(lp, white, Mathf.Lerp(0.45f, 0.12f, t / duration));
+                float ring = Mathf.Sin(2f * Mathf.PI * 1950f * t) * Mathf.Exp(-t * 18f) * 0.22f;
+                data[i] = Mathf.Clamp((lp * 0.72f + ring) * env, -0.95f, 0.95f);
+            }
+            AudioClip clip = AudioClip.Create("SFX_KatanaSlash", count, 1, SampleRate, false);
             clip.SetData(data, 0);
             return clip;
         }

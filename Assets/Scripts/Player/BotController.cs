@@ -108,19 +108,19 @@ namespace IronSight.Player
             }
 
             WeaponSpec spec = WeaponDatabase.Get(_avatar.CurrentWeapon);
-            float idealDist = Mathf.Clamp(spec.MaxRange * 0.45f, 7f, 22f);
+            float idealDist = spec.IsMelee ? 1.8f : Mathf.Clamp(spec.MaxRange * 0.45f, 7f, 22f);
 
             // Calm, steady tactical positioning instead of erratic spinning
-            Vector3 moveDir = transform.right * (_strafeSign * 0.65f);
-            if (dist > idealDist + 4f) moveDir += transform.forward * 0.75f;
-            else if (dist < idealDist - 4f && dist > 3f) moveDir -= transform.forward * 0.45f;
+            Vector3 moveDir = transform.right * (_strafeSign * (spec.IsMelee ? 0.25f : 0.65f));
+            if (dist > idealDist + (spec.IsMelee ? 0.4f : 4f)) moveDir += transform.forward * (spec.IsMelee ? 1.15f : 0.75f);
+            else if (!spec.IsMelee && dist < idealDist - 4f && dist > 3f) moveDir -= transform.forward * 0.45f;
 
-            ApplyCcMove(moveDir.normalized * 3.4f);
+            ApplyCcMove(moveDir.normalized * (spec.IsMelee ? 5.2f : 3.4f));
 
             // Don't shoot if reloading, still reacting, or target is outside effective weapon range
             if (Time.time < _reloadUntil) return;
             if (Time.time - _targetAcquiredAt < 0.42f) return;
-            if (dist > spec.MaxRange * 0.75f) return;
+            if (dist > spec.MaxRange * (spec.IsMelee ? 0.95f : 0.75f)) return;
 
             if (_magRemaining <= 0)
             {
@@ -162,6 +162,14 @@ namespace IronSight.Player
             _repathTime = Time.time + Random.Range(6.0f, 10.5f);
 
             bool isGunGame = GameManager.Instance != null && GameManager.Instance.Mode == MatchMode.GunGame;
+            bool isLaptop = GameManager.Instance != null && GameManager.Instance.Mode == MatchMode.LaptopCapture;
+
+            if (isLaptop && LaptopObjective.Instance != null && Random.value < 0.72f)
+            {
+                _moveTarget = LaptopObjective.Instance.transform.position + new Vector3(Random.Range(-1.8f, 1.8f), 0f, Random.Range(-1.8f, 1.8f));
+                return;
+            }
+
             if (!isGunGame && _avatar.CurrentWeapon == WeaponId.Pistol && WeaponSpawner.AllSpawners.Count > 0 && Random.value < 0.65f)
             {
                 var avail = new List<WeaponSpawner>();
@@ -230,9 +238,12 @@ namespace IronSight.Player
             PlayerAvatar best = null;
             Vector3 eye = transform.position + Vector3.up * 1.54f;
 
+            bool teamMode = GameManager.Instance != null && GameManager.Instance.IsTeamMode;
+
             foreach (PlayerAvatar cand in GameManager.Instance.AllAvatars)
             {
                 if (cand == null || cand == _avatar || cand.IsDead) continue;
+                if (teamMode && cand.Team != 0 && cand.Team == _avatar.Team) continue;
 
                 // Aim reliably at center torso so headshots happen rarely & naturally
                 Vector3 targetPt = cand.transform.position + Vector3.up * 1.10f;

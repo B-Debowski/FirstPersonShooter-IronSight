@@ -2,17 +2,17 @@
   <img src="Docs/icon.png" alt="IronSight FPS Icon" width="128" />
 </p>
 
-<h1 align="center">IronSight FPS</h1>
+<h1 align="center">IronSight FPS — Sakura Riverfront</h1>
 
 <p align="center">
-  Tactical First-Person Shooter built in <strong>Unity 6 (URP)</strong> with custom <strong>UDP Online &amp; LAN Multiplayer</strong>, <strong>10 distinct 3D weapon models</strong>, <strong>Gun Game</strong> &amp; <strong>Deathmatch</strong> modes (with 5s dropped weapons), riverfront arena, AI bots, and strict <strong>2× Headshot Damage</strong>.
+  Tactical First-Person Shooter built in <strong>Unity 6 (URP)</strong> with custom <strong>UDP Online &amp; LAN Multiplayer</strong>, <strong>10 Firearms + Oni Katana</strong>, <strong>4 Game Modes</strong> (Deathmatch, Gun Game, Team Deathmatch, Matrix Laptop Capture), Japanese-themed arena, AI bots, Weapon Skin Shop, and strict <strong>2× Headshot Damage</strong>.
 </p>
 
 ---
 
-## 🎮 Jak pobrać i zagrać (Windows) / How to Play
+## 🎮 Jak pobrać i zagrać (Windows)
 
-1. Wejdź w zakładkę **Releases** po prawej stronie repozytorium (albo pobierz paczkę `IronSightFPS_v1.0_Windows.zip`).
+1. Wejdź w zakładkę **Releases** po prawej stronie repozytorium i pobierz `IronSightFPS_v1.0_Windows.zip`.
 2. Rozpakuj cały folder ZIP (nie wyciągaj samego `.exe` bez folderu `IronSightFPS_Data` i plików `.dll`).
 3. Uruchom **`IronSightFPS.exe`**.
 
@@ -21,34 +21,32 @@
 ## 🌐 Jak zagrać ze znajomym online (UDP Multiplayer)
 
 ### Host (Twórca pokoju)
-1. W menu głównym wpisz swój nick i wybierz zakładkę **HOST UDP (ONLINE)**.
-2. Zostaw port **`7777`** (lub wpisz własny), ustaw limit zabójstw oraz ewentualne boty i kliknij **START UDP HOST SERVER**.
-3. Wciśnij **`ESC`** w grze, aby podejrzeć:
-   - lokalne IP LAN (do gry w jednej sieci Wi-Fi/kablowej),
-   - wykryty publiczny **`IP:Port` (STUN)**,
-   - status automatycznego przekierowania portu **UPnP**.
-4. Jeśli Twój router blokuje połączenia przychodzące i UPnP się nie powiedzie, masz 3 proste opcje:
-   - przekieruj port **UDP `7777`** w routerze na swój adres LAN, **lub**
-   - użyj wbudowanego pola **PUNCH NAT** w menu pauzy (`ESC`) wpisując publiczny `IP:Port` znajomego, **lub**
-   - połączcie się przez **Radmin VPN / ZeroTier / Tailscale** i podaj adres z sieci VPN.
+1. Wpisz swój nick i przejdź do **HOST UDP (ONLINE)**.
+2. Wybierz tryb gry, drużynę (w trybach drużynowych), port **`7777`** i kliknij **START UDP HOST SERVER**.
+3. Wciśnij **`ESC`** w grze, aby sprawdzić swój adres LAN, wykryty publiczny **`IP:Port` (STUN)**, status **UPnP** lub użyć przycisku **PUNCH NAT** (albo użyj Radmin VPN / ZeroTier / Tailscale).
 
 ### Znajomy (Dołączający)
-1. Otwórz grę i przejdź do zakładki **JOIN UDP (ONLINE)**.
-2. Wpisz **IP hosta** i port **`7777`**.
-3. Kliknij **CONNECT VIA UDP**.
-
-> **Test na jednym komputerze:** Możesz uruchomić `IronSightFPS.exe` dwa razy — w pierwszym oknie postawić **HOST UDP**, a w drugim połączyć się z `127.0.0.1` na porcie `7777`.
+1. Otwórz **JOIN UDP (ONLINE)**, wpisz **IP hosta** i port **`7777`**, wybierz preferowaną drużynę i kliknij **CONNECT VIA UDP**.
+2. W trakcie gry drużynowej możesz zmienić drużynę pod **`ESC` → `SWITCH TEAM`**, jeśli w drugiej drużynie jest wolne miejsce.
 
 ---
 
-## 🔫 Tryby gry, Arsenał (10 broni) i Mapa
+## ⚔️ Tryby gry, Japońska Mapa i Sklep ze Skinami
 
-- **Deathmatch:** zbierasz bronie ze spawnów na mapie oraz przez **5 sekund** możesz podnieść broń upuszczoną przez zabitego przeciwnika.
-- **Gun Game:** po każdym zabójstwie automatycznie awansujesz na kolejną z **10 broni** (kto pierwszy przejdzie przez całą drabinkę, wygrywa!).
-- **Zasięg i Headshot 2×:** każda broń ma własny zasięg i spadek obrażeń na dystansie (strzelby są zabójcze z bliska, karabiny trafiają z daleka z mniejszym dmg, a snajperka ma maksymalny zasięg i zawsze zabija strzałem w głowę na hita).
+- **Deathmatch (FFA):** klasyczna walka każdy na każdego z padami na mapie + **5-sekundowym dropem broni** po zabójstwie.
+- **Gun Game:** awansujesz przez wszystkie **10 broni palnych** (1 zabójstwo = następna broń).
+- **Team Deathmatch:** Blue vs Red z wyborem drużyny przed grą oraz możliwością zmiany drużyny w trakcie gry pod `ESC`.
+- **Laptop Capture (Matrix):** w 3 miejscach mapy pojawia się laptop z animowanym ekranem Matrixa — przejmujcie go drużyną; **3 przejęcia = wygrana!**
+- **Sklep ze Skinami (`SKIN SHOP ($)`):** za każdą wygraną dostajesz **`+50 $`** (skiny kosztują od `1000 $` = 20 wygranych do `5000 $` = 100 wygranych; wsparcie dla kodów promocyjnych!).
+- **Japońska Arena + Katana:** rzeka z czerwonym mostem *Taiko* i bramami *Torii*, drzewa *Sakura*, gaje bambusowe, kamienne latarnie *Tōrō* oraz **Oni Katana** w centralnej japońskiej altanie (zabija na **3 ataki** w ciało lub 2 w głowę).
+
+---
+
+## 🔫 Arsenał (Headshot = 2× obrażenia, 2-strefowe Hitboxy)
 
 | # | Broń | Typ | Ciało | Headshot (2×) | Zasięg |
 | :-: | :--- | :--- | :---: | :---: | :---: |
+| 0 | **Oni Katana** | Miecz (Altana na środku) | 35 *(3 ciosy)* | **70** *(2 ciosy)* | 3.2m |
 | 1 | **Sidearm P9** | Pistolet | 20 | **40** | 65m |
 | 2 | **Deagle .50** | Ciężki pistolet | 38 | **76** | 80m |
 | 3 | **Kestrel SMG** | PM (Holo) | 14 | **28** | 52m |
@@ -64,23 +62,7 @@
 
 ## ⌨️ Sterowanie
 
-- **`W A S D`** – ruch
-- **`Left Shift`** – sprint
-- **`Spacja`** – skok
-- **`C`** lub **`Left Ctrl`** – kucanie
-- **`LPM`** – strzał
-- **`PPM`** – celowanie przez przyrządy / lunetę snajperską
-- **`R`** – przeładowanie
-- **`1` / `2`** lub **kółko myszy** – zmiana broni (Główna / Pistolet)
-- **`E`** (lub wejście na pad) – podniesienie / uzupełnienie amunicji
-- **`TAB`** – tabela wyników (Kill Counter, K/D, Ping)
-- **`ESC`** – pauza, ustawienia i panel sieciowy UDP
-
----
-
-## 🛠️ Dla developerów (Unity 6)
-
-- Wymagana wersja Unity: **`6000.6.7f1`** (Universal Render Pipeline).
-- Otwórz projekt w Unity Hub: **Add → Add project from disk** i wskaż katalog główny repozytorium.
-- Własną muzykę w tle możesz podmienić wrzucając plik do `Assets/Resources/Music/BackgroundMusic.mp3` lub edytując [`Assets/Scripts/Core/MusicManager.cs`](Assets/Scripts/Core/MusicManager.cs).
-- Build Windows wyeksportujesz z menu edytora: **`IronSight → 3. Build Windows Standalone (.exe)`** ([`IronSightBuildTools.cs`](Assets/Editor/IronSightBuildTools.cs)).
+- **`W A S D`** – ruch | **`Left Shift`** – sprint | **`Spacja`** – skok | **`C` / `Ctrl`** – kucanie
+- **`LPM`** – strzał / cięcie kataną | **`PPM`** – celowanie przez przyrządy / luneta | **`R`** – przeładowanie
+- **`1` / `2` / kółko myszy`** – zmiana broni | **`E`** – podniesienie broni / uzupełnienie amunicji
+- **`TAB`** – tabela wyników | **`ESC`** – pauza, zmiana drużyny, sklep i ustawienia UDP
