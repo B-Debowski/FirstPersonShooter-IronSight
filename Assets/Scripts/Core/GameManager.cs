@@ -439,9 +439,14 @@ namespace IronSight.Core
                 {
                     foreach (PlayerAvatar av in _avatars.Values)
                     {
-                        if (av != null && av.IsDead && Time.time >= av.RespawnAtTime)
+                        if (av == null) continue;
+                        if (av.IsDead && Time.time >= av.RespawnAtTime)
                         {
                             RespawnAvatar(av);
+                        }
+                        else if (!av.IsDead && Phase == MatchPhase.Playing)
+                        {
+                            av.TickHealthRegeneration(Time.deltaTime);
                         }
                     }
                 }
@@ -497,54 +502,62 @@ namespace IronSight.Core
                         ? baseDirection.normalized
                         : FirstPersonController.ApplySpread(baseDirection, spec.BaseSpread * (isAds ? spec.AdsSpreadMultiplier : 1f));
 
-                    Vector3 tracerStart = (shooterIsLocal && LocalController != null)
+                    Vector3 tracerStart = (shooterIsLocal && LocalController != null && !LocalController.IsThirdPerson)
                         ? LocalController.ViewmodelMuzzleWorldPos
                         : shooter.MuzzleWorldPos;
                     Vector3 tracerEnd = origin + dir * spec.MaxRange;
 
-                    RaycastHit[] hits = spec.IsMelee
-                        ? Physics.SphereCastAll(origin, 0.36f, dir, spec.MaxRange, ~0, QueryTriggerInteraction.Ignore)
-                        : Physics.RaycastAll(origin, dir, spec.MaxRange, ~0, QueryTriggerInteraction.Ignore);
-                    Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
-
-                    foreach (RaycastHit hit in hits)
+                    if (spec.IsMelee)
                     {
-                        Hitbox hb = hit.collider.GetComponent<Hitbox>();
-                        if (hb != null)
+                        EvaluateKatanaMelee(shooterId, shooter, origin, dir, spec, damagePerVictim);
+                    }
+                    else
+                    {
+                        RaycastHit[] hits = Physics.RaycastAll(origin, dir, spec.MaxRange, ~0, QueryTriggerInteraction.Ignore);
+                        Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+
+                        foreach (RaycastHit hit in hits)
                         {
-                            if (hb.OwnerPlayerId == shooterId) continue;
+                            if (hit.collider.transform.IsChildOf(shooter.transform)) continue;
 
-                            // No friendly fire in team modes
-                            if (IsTeamMode && _avatars.TryGetValue(hb.OwnerPlayerId, out PlayerAvatar targetAv) &&
-                                targetAv != null && shooter.Team != 0 && shooter.Team == targetAv.Team)
+                            Hitbox hb = hit.collider.GetComponent<Hitbox>();
+                            if (hb != null)
                             {
-                                continue;
-                            }
+                                if (hb.OwnerPlayerId == shooterId) continue;
 
-                            int dmg = WeaponDatabase.ComputeDamage(weapon, hb.IsHeadshot, hit.distance);
-                            tracerEnd = hit.point == Vector3.zero ? origin + dir * hit.distance : hit.point;
-                            FirstPersonController.SpawnImpactSparks(tracerEnd, hit.normal, hb.IsHeadshot, true);
+                                // No friendly fire in team modes
+                                if (IsTeamMode && _avatars.TryGetValue(hb.OwnerPlayerId, out PlayerAvatar targetAv) &&
+                                    targetAv != null && shooter.Team != 0 && shooter.Team == targetAv.Team)
+                                {
+                                    continue;
+                                }
 
-                            if (damagePerVictim.TryGetValue(hb.OwnerPlayerId, out var prev))
-                            {
-                                damagePerVictim[hb.OwnerPlayerId] = (prev.totalDmg + dmg, prev.anyHeadshot || hb.IsHeadshot, tracerEnd);
+                                int dmg = WeaponDatabase.ComputeDamage(weapon, hb.IsHeadshot, hit.distance);
+                                tracerEnd = hit.point == Vector3.zero ? origin + dir * hit.distance : hit.point;
+                                FirstPersonController.SpawnImpactSparks(tracerEnd, hit.normal, hb.IsHeadshot, true);
+
+                                if (damagePerVictim.TryGetValue(hb.OwnerPlayerId, out var prev))
+                                {
+                                    damagePerVictim[hb.OwnerPlayerId] = (prev.totalDmg + dmg, prev.anyHeadshot || hb.IsHeadshot, tracerEnd);
+                                }
+                                else
+                                {
+                                    damagePerVictim[hb.OwnerPlayerId] = (dmg, hb.IsHeadshot, tracerEnd);
+                                }
+                                break;
                             }
                             else
                             {
-                                damagePerVictim[hb.OwnerPlayerId] = (dmg, hb.IsHeadshot, tracerEnd);
-                            }
-                            break;
-                        }
-                        else
-                        {
-                            tracerEnd = hit.point;
-                            FirstPersonController.SpawnImpactSparks(hit.point, hit.normal, false, false);
-                            break;
-                        }
-                    }
+                                // Ignore CharacterControllers / non-hitbox colliders attached to players or bots
+                                if (hit.collider is CharacterController || hit.collider.GetComponentInParent<PlayerAvatar>() != null)
+                                    continue;
 
-                    if (!spec.IsMelee)
-                    {
+                                tracerEnd = hit.point;
+                                FirstPersonController.SpawnImpactSparks(hit.point, hit.normal, false, false);
+                                break;
+                            }
+                        }
+
                         FirstPersonController.SpawnTracer(tracerStart, tracerEnd, spec.AccentColor);
                     }
                 }
@@ -587,6 +600,95 @@ namespace IronSight.Core
                 {
                     ProcessKillAuthoritative(shooter, victim, weapon, isHead);
                 }
+            }
+        }
+
+        private void EvaluateKatanaMelee(
+            byte shooterId,
+            PlayerAvatar shooter,
+            Vector3 origin,
+            Vector3 dir,
+            WeaponSpec spec,
+            Dictionary<byte, (int totalDmg, bool anyHeadshot, Vector3 hitPt)> damagePerVictim)
+        {
+            // 1. Try precise center raycast first (gives accurate headshot if aiming cleanly at helmet)
+            RaycastHit[] rayHits = Physics.RaycastAll(origin, dir, spec.MaxRange, ~0, QueryTriggerInteraction.Ignore);
+            Array.Sort(rayHits, (a, b) => a.distance.CompareTo(b.distance));
+            foreach (RaycastHit hit in rayHits)
+            {
+                if (hit.collider.transform.IsChildOf(shooter.transform)) continue;
+                Hitbox hb = hit.collider.GetComponent<Hitbox>();
+                if (hb == null)
+                {
+                    if (hit.collider is CharacterController || hit.collider.GetComponentInParent<PlayerAvatar>() != null)
+                        continue;
+                    FirstPersonController.SpawnImpactSparks(hit.point, hit.normal, false, false);
+                    break;
+                }
+
+                if (hb.OwnerPlayerId == shooterId) continue;
+                if (IsTeamMode && _avatars.TryGetValue(hb.OwnerPlayerId, out PlayerAvatar tAv) &&
+                    tAv != null && shooter.Team != 0 && shooter.Team == tAv.Team)
+                    continue;
+
+                int dmg = WeaponDatabase.ComputeDamage(WeaponId.Katana, hb.IsHeadshot, hit.distance);
+                FirstPersonController.SpawnImpactSparks(hit.point, hit.normal, hb.IsHeadshot, true);
+                damagePerVictim[hb.OwnerPlayerId] = (dmg, hb.IsHeadshot, hit.point);
+                return;
+            }
+
+            // 2. Generous close-range katana slash arc fallback (OverlapSphere)
+            Collider[] nearby = Physics.OverlapSphere(origin + dir * (spec.MaxRange * 0.45f), spec.MaxRange * 0.65f, ~0, QueryTriggerInteraction.Ignore);
+            Hitbox bestHb = null;
+            float bestDist = spec.MaxRange + 0.1f;
+            Vector3 bestPt = origin + dir;
+
+            foreach (Collider col in nearby)
+            {
+                if (col == null || col.transform.IsChildOf(shooter.transform)) continue;
+                Hitbox hb = col.GetComponent<Hitbox>();
+                if (hb == null || hb.OwnerPlayerId == shooterId) continue;
+                if (IsTeamMode && _avatars.TryGetValue(hb.OwnerPlayerId, out PlayerAvatar tAv) &&
+                    tAv != null && shooter.Team != 0 && shooter.Team == tAv.Team)
+                    continue;
+
+                Vector3 pt = col.ClosestPoint(origin);
+                Vector3 toPt = pt - origin;
+                float dist = toPt.magnitude;
+                if (dist > spec.MaxRange) continue;
+                if (dist > 0.25f && Vector3.Dot(dir, toPt / dist) < 0.35f) continue;
+
+                // Ensure no solid wall blocks the slash
+                bool wallBlocked = false;
+                if (dist > 0.1f)
+                {
+                    RaycastHit[] wallCheck = Physics.RaycastAll(origin, toPt / dist, dist, ~0, QueryTriggerInteraction.Ignore);
+                    foreach (RaycastHit wh in wallCheck)
+                    {
+                        if (wh.collider.transform.IsChildOf(shooter.transform)) continue;
+                        if (wh.collider.GetComponent<Hitbox>() != null) continue;
+                        if (wh.collider is CharacterController || wh.collider.GetComponentInParent<PlayerAvatar>() != null) continue;
+                        wallBlocked = true;
+                        break;
+                    }
+                }
+                if (wallBlocked) continue;
+
+                // Prefer headshot if distance tied/close or closer enemy
+                float scoreDist = dist - (hb.IsHeadshot ? 0.15f : 0f);
+                if (scoreDist < bestDist)
+                {
+                    bestDist = dist;
+                    bestHb = hb;
+                    bestPt = pt;
+                }
+            }
+
+            if (bestHb != null)
+            {
+                int dmg = WeaponDatabase.ComputeDamage(WeaponId.Katana, bestHb.IsHeadshot, bestDist);
+                FirstPersonController.SpawnImpactSparks(bestPt, -dir, bestHb.IsHeadshot, true);
+                damagePerVictim[bestHb.OwnerPlayerId] = (dmg, bestHb.IsHeadshot, bestPt);
             }
         }
 
@@ -724,7 +826,7 @@ namespace IronSight.Core
             return WeaponDatabase.GunGameOrder[idx];
         }
 
-        public void ServerGrantSpawnerPickup(byte playerId, byte spawnerId)
+        public void ServerGrantSpawnerPickup(byte playerId, byte spawnerId, byte replacedWeaponByte = 255)
         {
             if (Mode == MatchMode.GunGame) return;
             WeaponSpawner spawner = WeaponSpawner.AllSpawners.Find(s => s.SpawnerId == spawnerId);
@@ -732,6 +834,7 @@ namespace IronSight.Core
             if (!_avatars.TryGetValue(playerId, out PlayerAvatar av) || av == null || av.IsDead) return;
 
             spawner.Consume();
+            SpawnDroppedWeaponIfReplaced(av, spawner.Weapon, replacedWeaponByte);
             av.SetEquippedWeapon(spawner.Weapon);
 
             if (LocalAvatar != null && LocalAvatar.PlayerId == playerId && LocalController != null)
@@ -746,7 +849,7 @@ namespace IronSight.Core
             }
         }
 
-        public void ServerGrantDroppedWeaponPickup(byte playerId, uint dropId)
+        public void ServerGrantDroppedWeaponPickup(byte playerId, uint dropId, byte replacedWeaponByte = 255)
         {
             if (Mode == MatchMode.GunGame) return;
             DroppedWeaponPickup drop = DroppedWeaponPickup.AllDrops.Find(d => d.DropId == dropId);
@@ -755,6 +858,7 @@ namespace IronSight.Core
 
             WeaponId weapon = drop.Weapon;
             Destroy(drop.gameObject);
+            SpawnDroppedWeaponIfReplaced(av, weapon, replacedWeaponByte);
             av.SetEquippedWeapon(weapon);
 
             if (LocalAvatar != null && LocalAvatar.PlayerId == playerId && LocalController != null)
@@ -766,6 +870,21 @@ namespace IronSight.Core
             if (UdpNetworkManager.Instance.Role == NetworkRole.Host)
             {
                 UdpNetworkManager.Instance.BroadcastWeaponDropPickupGranted(playerId, dropId, weapon);
+            }
+        }
+
+        private void SpawnDroppedWeaponIfReplaced(PlayerAvatar av, WeaponId incomingWeapon, byte replacedWeaponByte)
+        {
+            if (av == null || replacedWeaponByte >= 255) return;
+            WeaponId prevWeapon = (WeaponId)replacedWeaponByte;
+            if (prevWeapon == incomingWeapon || prevWeapon == WeaponId.Pistol) return;
+
+            uint dropId = _nextDropId++;
+            Vector3 dropPos = av.transform.position + av.transform.forward * 0.85f + av.transform.right * 0.35f;
+            DroppedWeaponPickup.Spawn(dropId, prevWeapon, dropPos, DroppedWeaponPickup.DefaultLifetime);
+            if (UdpNetworkManager.Instance.Role == NetworkRole.Host)
+            {
+                UdpNetworkManager.Instance.BroadcastWeaponDropSpawn(dropId, prevWeapon, dropPos, DroppedWeaponPickup.DefaultLifetime);
             }
         }
 
@@ -781,7 +900,7 @@ namespace IronSight.Core
                 else
                     assignedTeam = CountTeamMembers(1) <= CountTeamMembers(2) ? (byte)1 : (byte)2;
             }
-            PlayerAvatar av = SpawnRemoteAvatar(peer.PlayerId, peer.Name, false, assignedTeam);
+            PlayerAvatar av = SpawnRemoteAvatar(peer.PlayerId, peer.Name, false, assignedTeam, peer.CharSkinIndex, peer.HatIndex, peer.GlassesIndex);
             RespawnAvatar(av);
         }
 
@@ -794,12 +913,23 @@ namespace IronSight.Core
             }
         }
 
-        private void HandleHostClientInput(byte playerId, Vector3 pos, float yaw, float pitch, WeaponId weapon, bool crouching)
+        private void HandleHostClientInput(
+            byte playerId,
+            Vector3 pos,
+            float yaw,
+            float pitch,
+            WeaponId weapon,
+            bool crouching,
+            bool prone,
+            byte charSkinIndex,
+            byte hatIndex,
+            byte glassesIndex)
         {
             if (_avatars.TryGetValue(playerId, out PlayerAvatar av) && av != null && !av.IsDead)
             {
-                av.SetPoseImmediate(pos, yaw, pitch, crouching);
+                av.SetPoseImmediate(pos, yaw, pitch, crouching, prone);
                 av.SetEquippedWeapon(weapon);
+                av.SetCosmetics(charSkinIndex, hatIndex, glassesIndex);
             }
         }
 
@@ -813,8 +943,8 @@ namespace IronSight.Core
             ServerProcessShot(playerId, weapon, origin, dir, isAds, lag);
         }
 
-        private void HandleHostClientPickup(byte playerId, byte spawnerId) => ServerGrantSpawnerPickup(playerId, spawnerId);
-        private void HandleHostClientDropPickup(byte playerId, uint dropId) => ServerGrantDroppedWeaponPickup(playerId, dropId);
+        private void HandleHostClientPickup(byte playerId, byte spawnerId, byte replacedWeapon) => ServerGrantSpawnerPickup(playerId, spawnerId, replacedWeapon);
+        private void HandleHostClientDropPickup(byte playerId, uint dropId, byte replacedWeapon) => ServerGrantDroppedWeaponPickup(playerId, dropId, replacedWeapon);
         private void HandleHostClientTeamChange(byte playerId, byte desiredTeam) => ServerHandleTeamChange(playerId, desiredTeam);
 
         private void HandleClientConnectAccepted(byte localId, ushort targetKills, MatchMode mode, byte hostId, string hostName)
@@ -889,7 +1019,7 @@ namespace IronSight.Core
 
                 if (!_avatars.TryGetValue(st.PlayerId, out PlayerAvatar av) || av == null)
                 {
-                    av = SpawnRemoteAvatar(st.PlayerId, st.Name, st.IsBot, st.Team);
+                    av = SpawnRemoteAvatar(st.PlayerId, st.Name, st.IsBot, st.Team, st.CharSkinIndex, st.HatIndex, st.GlassesIndex);
                 }
                 av.ApplyRemoteSnapshot(st);
             }
@@ -1066,14 +1196,6 @@ namespace IronSight.Core
                 if (UdpNetworkManager.Instance.Peers.TryGetValue(av.PlayerId, out RemotePeerInfo peer))
                     ping = peer.PingMs;
 
-                float pitch = 0f;
-                Transform head = av.transform.Find("BodyRoot/HeadPivot");
-                if (head != null)
-                {
-                    pitch = head.localEulerAngles.x;
-                    if (pitch > 180f) pitch -= 360f;
-                }
-
                 _snapshotPlayersBuffer.Add(new PlayerNetState
                 {
                     PlayerId = av.PlayerId,
@@ -1081,15 +1203,19 @@ namespace IronSight.Core
                     Team = av.Team,
                     Position = av.transform.position,
                     Yaw = av.transform.eulerAngles.y,
-                    Pitch = pitch,
+                    Pitch = av.CurrentPitch,
                     Health = av.Health,
                     Kills = av.Kills,
                     Deaths = av.Deaths,
                     Weapon = av.CurrentWeapon,
                     IsDead = av.IsDead,
                     IsCrouching = av.IsCrouching,
+                    IsProne = av.IsProne,
                     IsBot = av.IsBot,
-                    PingMs = ping
+                    PingMs = ping,
+                    CharSkinIndex = av.CharSkinIndex,
+                    HatIndex = av.HatIndex,
+                    GlassesIndex = av.GlassesIndex
                 });
             }
 
@@ -1126,7 +1252,16 @@ namespace IronSight.Core
         {
             var go = new GameObject("LocalPlayer");
             PlayerAvatar av = go.AddComponent<PlayerAvatar>();
-            av.Initialize(playerId, playerName, true, false, SuitPalette[playerId % SuitPalette.Length], team);
+            av.Initialize(
+                playerId,
+                playerName,
+                true,
+                false,
+                SuitPalette[playerId % SuitPalette.Length],
+                team,
+                EconomyManager.GetEquippedCharSkinIndex(),
+                EconomyManager.GetEquippedHatIndex(),
+                EconomyManager.GetEquippedGlassesIndex());
             _avatars[playerId] = av;
             LocalAvatar = av;
 
@@ -1137,11 +1272,18 @@ namespace IronSight.Core
             RespawnAvatar(av);
         }
 
-        private PlayerAvatar SpawnRemoteAvatar(byte playerId, string playerName, bool isBot, byte team)
+        private PlayerAvatar SpawnRemoteAvatar(
+            byte playerId,
+            string playerName,
+            bool isBot,
+            byte team,
+            byte charSkinIndex = 0,
+            byte hatIndex = 0,
+            byte glassesIndex = 0)
         {
             var go = new GameObject($"RemotePlayer_{playerId}");
             PlayerAvatar av = go.AddComponent<PlayerAvatar>();
-            av.Initialize(playerId, playerName, false, isBot, SuitPalette[playerId % SuitPalette.Length], team);
+            av.Initialize(playerId, playerName, false, isBot, SuitPalette[playerId % SuitPalette.Length], team, charSkinIndex, hatIndex, glassesIndex);
             _avatars[playerId] = av;
             return av;
         }
@@ -1157,7 +1299,10 @@ namespace IronSight.Core
                 {
                     botTeam = CountTeamMembers(1) <= CountTeamMembers(2) ? (byte)1 : (byte)2;
                 }
-                PlayerAvatar av = SpawnRemoteAvatar(botId, botName, true, botTeam);
+                byte bSkin = (byte)(i % EconomyManager.CharacterSkins.Count);
+                byte bHat = (byte)((i * 2) % EconomyManager.Hats.Count);
+                byte bGlass = (byte)((i * 3) % EconomyManager.Glasses.Count);
+                PlayerAvatar av = SpawnRemoteAvatar(botId, botName, true, botTeam, bSkin, bHat, bGlass);
                 BotController bot = av.gameObject.AddComponent<BotController>();
                 bot.Initialize(av);
                 _bots[botId] = bot;
@@ -1170,7 +1315,7 @@ namespace IronSight.Core
             if (av == null) return;
             SpawnPointData sp = ChooseSafeSpawnPoint(av);
             WeaponId spawnWeapon = Mode == MatchMode.GunGame ? GetGunGameWeaponForKills(av.Kills) : WeaponId.Pistol;
-            av.SetHealth(100);
+            av.ResetHealthForRespawn();
             av.SetDead(false);
             av.SetEquippedWeapon(spawnWeapon);
 

@@ -36,6 +36,9 @@ namespace IronSight.Networking
         public byte PlayerId;
         public string Name;
         public byte PreferredTeam;
+        public byte CharSkinIndex;
+        public byte HatIndex;
+        public byte GlassesIndex;
         public IPEndPoint EndPoint;
         public double LastHeardTime;
         public uint LastInputSeq;
@@ -111,10 +114,10 @@ namespace IronSight.Networking
         public event Action<string> OnDisconnected;
         public event Action<RemotePeerInfo> OnPeerConnected;
         public event Action<byte> OnPeerDisconnected;
-        public event Action<byte, Vector3, float, float, WeaponId, bool> OnClientInputState;
+        public event Action<byte, Vector3, float, float, WeaponId, bool, bool, byte, byte, byte> OnClientInputState;
         public event Action<byte, WeaponId, Vector3, Vector3, bool> OnClientFireEvent;
-        public event Action<byte, byte> OnClientPickupRequest;
-        public event Action<byte, uint> OnClientDropPickupRequest;
+        public event Action<byte, byte, byte> OnClientPickupRequest;
+        public event Action<byte, uint, byte> OnClientDropPickupRequest;
         public event Action<byte, byte> OnClientTeamChangeRequest;
         public event Action<WorldSnapshotMeta, List<PlayerNetState>, List<SpawnerNetState>> OnWorldSnapshot;
         public event Action<byte, byte, WeaponId, ushort, bool, Vector3, Vector3, byte> OnDamageFeedback;
@@ -519,6 +522,9 @@ namespace IronSight.Networking
                 ushort ver = br.ReadUInt16();
                 string pName = br.ReadString();
                 byte prefTeam = br.BaseStream.Position < br.BaseStream.Length ? br.ReadByte() : (byte)0;
+                byte cSkin = br.BaseStream.Position < br.BaseStream.Length ? br.ReadByte() : (byte)0;
+                byte cHat = br.BaseStream.Position < br.BaseStream.Length ? br.ReadByte() : (byte)0;
+                byte cGlass = br.BaseStream.Position < br.BaseStream.Length ? br.ReadByte() : (byte)0;
                 if (ver != UdpPacket.ProtocolVersion)
                 {
                     SendReliable(UdpPacket.BuildConnectReject(NextSeq(), "Protocol version mismatch."), sender);
@@ -547,6 +553,9 @@ namespace IronSight.Networking
                     PlayerId = newId,
                     Name = Core.GameSettings.SanitizeName(pName),
                     PreferredTeam = prefTeam,
+                    CharSkinIndex = cSkin,
+                    HatIndex = cHat,
+                    GlassesIndex = cGlass,
                     EndPoint = sender,
                     LastHeardTime = now
                 };
@@ -587,7 +596,11 @@ namespace IronSight.Networking
                     float pitch = br.ReadSingle();
                     WeaponId weapon = (WeaponId)br.ReadByte();
                     bool crouching = br.ReadBoolean();
-                    OnClientInputState?.Invoke(peer.PlayerId, pos, yaw, pitch, weapon, crouching);
+                    bool prone = br.BaseStream.Position < br.BaseStream.Length && br.ReadBoolean();
+                    byte cSkin = br.BaseStream.Position < br.BaseStream.Length ? br.ReadByte() : peer.CharSkinIndex;
+                    byte cHat = br.BaseStream.Position < br.BaseStream.Length ? br.ReadByte() : peer.HatIndex;
+                    byte cGlass = br.BaseStream.Position < br.BaseStream.Length ? br.ReadByte() : peer.GlassesIndex;
+                    OnClientInputState?.Invoke(peer.PlayerId, pos, yaw, pitch, weapon, crouching, prone, cSkin, cHat, cGlass);
                     break;
                 }
 
@@ -604,14 +617,16 @@ namespace IronSight.Networking
                 case PacketType.WeaponPickupRequest:
                 {
                     byte spawnerId = br.ReadByte();
-                    OnClientPickupRequest?.Invoke(peer.PlayerId, spawnerId);
+                    byte replacedWep = br.BaseStream.Position < br.BaseStream.Length ? br.ReadByte() : (byte)255;
+                    OnClientPickupRequest?.Invoke(peer.PlayerId, spawnerId, replacedWep);
                     break;
                 }
 
                 case PacketType.WeaponDropPickupRequest:
                 {
                     uint dropId = br.ReadUInt32();
-                    OnClientDropPickupRequest?.Invoke(peer.PlayerId, dropId);
+                    byte replacedWep = br.BaseStream.Position < br.BaseStream.Length ? br.ReadByte() : (byte)255;
+                    OnClientDropPickupRequest?.Invoke(peer.PlayerId, dropId, replacedWep);
                     break;
                 }
 
@@ -705,7 +720,14 @@ namespace IronSight.Networking
                         p.IsDead = (flags & 1) != 0;
                         p.IsCrouching = (flags & 2) != 0;
                         p.IsBot = (flags & 4) != 0;
+                        p.IsProne = (flags & 8) != 0;
                         p.PingMs = br.ReadUInt16();
+                        if (br.BaseStream.Position < br.BaseStream.Length)
+                        {
+                            p.CharSkinIndex = br.ReadByte();
+                            p.HatIndex = br.ReadByte();
+                            p.GlassesIndex = br.ReadByte();
+                        }
                         players.Add(p);
                     }
 
@@ -794,10 +816,19 @@ namespace IronSight.Networking
 
         // --- Outbound helpers ---
 
-        public void SendClientState(Vector3 pos, float yaw, float pitch, WeaponId weapon, bool crouching)
+        public void SendClientState(
+            Vector3 pos,
+            float yaw,
+            float pitch,
+            WeaponId weapon,
+            bool crouching,
+            bool prone = false,
+            byte charSkinIndex = 0,
+            byte hatIndex = 0,
+            byte glassesIndex = 0)
         {
             if (Role != NetworkRole.Client || !IsConnectedToHost || _hostEndPoint == null) return;
-            byte[] pkt = UdpPacket.BuildClientInputState(_nextStateSeq++, pos, yaw, pitch, weapon, crouching);
+            byte[] pkt = UdpPacket.BuildClientInputState(_nextStateSeq++, pos, yaw, pitch, weapon, crouching, prone, charSkinIndex, hatIndex, glassesIndex);
             SendRaw(pkt, _hostEndPoint);
         }
 
@@ -809,19 +840,19 @@ namespace IronSight.Networking
             SendReliable(pkt, seq, _hostEndPoint);
         }
 
-        public void SendClientPickupRequest(byte spawnerId)
+        public void SendClientPickupRequest(byte spawnerId, byte replacedWeapon = 255)
         {
             if (Role != NetworkRole.Client || !IsConnectedToHost || _hostEndPoint == null) return;
             uint seq = NextSeq();
-            byte[] pkt = UdpPacket.BuildWeaponPickupRequest(seq, spawnerId);
+            byte[] pkt = UdpPacket.BuildWeaponPickupRequest(seq, spawnerId, replacedWeapon);
             SendReliable(pkt, seq, _hostEndPoint);
         }
 
-        public void SendClientDropPickupRequest(uint dropId)
+        public void SendClientDropPickupRequest(uint dropId, byte replacedWeapon = 255)
         {
             if (Role != NetworkRole.Client || !IsConnectedToHost || _hostEndPoint == null) return;
             uint seq = NextSeq();
-            byte[] pkt = UdpPacket.BuildWeaponDropPickupRequest(seq, dropId);
+            byte[] pkt = UdpPacket.BuildWeaponDropPickupRequest(seq, dropId, replacedWeapon);
             SendReliable(pkt, seq, _hostEndPoint);
         }
 
@@ -918,7 +949,13 @@ namespace IronSight.Networking
             _connectAttempts++;
             _nextConnectRetryTime = Time.realtimeSinceStartupAsDouble + 0.55;
             uint seq = NextSeq();
-            byte[] pkt = UdpPacket.BuildConnectRequest(seq, _pendingClientName, _pendingPreferredTeam);
+            byte[] pkt = UdpPacket.BuildConnectRequest(
+                seq,
+                _pendingClientName,
+                _pendingPreferredTeam,
+                Core.EconomyManager.GetEquippedCharSkinIndex(),
+                Core.EconomyManager.GetEquippedHatIndex(),
+                Core.EconomyManager.GetEquippedGlassesIndex());
             SendReliable(pkt, seq, _hostEndPoint);
         }
 

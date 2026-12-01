@@ -19,8 +19,14 @@ namespace IronSight.Core
         private const string KeyQuality = "IS_Quality";
         private const string KeyFullscreen = "IS_Fullscreen";
         private const string KeyCrosshairColor = "IS_CrosshairColor";
+        private const string KeyBotDifficulty = "IS_BotDifficulty";
         private const string KeyLastHostIp = "IS_LastHostIp";
         private const string KeyLastPort = "IS_LastPort";
+
+        public static readonly string[] BotDifficultyNames =
+        {
+            "Easy", "Normal", "Hard", "Insane"
+        };
 
         public static readonly Color[] CrosshairPalette =
         {
@@ -46,6 +52,7 @@ namespace IronSight.Core
         public static int QualityLevel { get; set; } = 2;
         public static bool Fullscreen { get; set; }
         public static int CrosshairColorIndex { get; set; }
+        public static int BotDifficultyIndex { get; set; } = 1; // 0=Easy, 1=Normal, 2=Hard, 3=Insane
         public static string LastHostIp { get; set; } = "127.0.0.1";
         public static int LastPort { get; set; } = 7777;
 
@@ -74,6 +81,7 @@ namespace IronSight.Core
             QualityLevel = Mathf.Clamp(PlayerPrefs.GetInt(KeyQuality, Mathf.Min(2, maxQuality)), 0, maxQuality);
             Fullscreen = PlayerPrefs.GetInt(KeyFullscreen, 0) == 1;
             CrosshairColorIndex = Mathf.Clamp(PlayerPrefs.GetInt(KeyCrosshairColor, 0), 0, CrosshairPalette.Length - 1);
+            BotDifficultyIndex = Mathf.Clamp(PlayerPrefs.GetInt(KeyBotDifficulty, 1), 0, BotDifficultyNames.Length - 1);
             LastHostIp = PlayerPrefs.GetString(KeyLastHostIp, "127.0.0.1");
             LastPort = Mathf.Clamp(PlayerPrefs.GetInt(KeyLastPort, 7777), 1024, 65535);
 
@@ -89,6 +97,7 @@ namespace IronSight.Core
             SfxVolume = Mathf.Clamp01(SfxVolume);
             MusicVolume = Mathf.Clamp01(MusicVolume);
             CrosshairColorIndex = Mathf.Clamp(CrosshairColorIndex, 0, CrosshairPalette.Length - 1);
+            BotDifficultyIndex = Mathf.Clamp(BotDifficultyIndex, 0, BotDifficultyNames.Length - 1);
 
             PlayerPrefs.SetString(KeyPlayerName, PlayerName);
             PlayerPrefs.SetFloat(KeySensitivity, MouseSensitivity);
@@ -100,6 +109,7 @@ namespace IronSight.Core
             PlayerPrefs.SetInt(KeyQuality, QualityLevel);
             PlayerPrefs.SetInt(KeyFullscreen, Fullscreen ? 1 : 0);
             PlayerPrefs.SetInt(KeyCrosshairColor, CrosshairColorIndex);
+            PlayerPrefs.SetInt(KeyBotDifficulty, BotDifficultyIndex);
             PlayerPrefs.SetString(KeyLastHostIp, LastHostIp);
             PlayerPrefs.SetInt(KeyLastPort, LastPort);
             PlayerPrefs.Save();
@@ -119,6 +129,7 @@ namespace IronSight.Core
             QualityLevel = Mathf.Clamp(2, 0, Mathf.Max(0, QualitySettings.names.Length - 1));
             Fullscreen = false;
             CrosshairColorIndex = 0;
+            BotDifficultyIndex = 1;
             SaveAndApply();
         }
 

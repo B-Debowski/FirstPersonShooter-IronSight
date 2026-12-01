@@ -15,6 +15,42 @@ namespace IronSight.Player
     [RequireComponent(typeof(CharacterController))]
     public sealed class BotController : MonoBehaviour
     {
+        private readonly struct BotTuning
+        {
+            public readonly float ReactionDelay;
+            public readonly float SpreadNormal;
+            public readonly float SpreadShotgun;
+            public readonly float FireIntervalMul;
+            public readonly float BurstPauseMul;
+            public readonly float DetectionRange;
+            public readonly float SpeedMul;
+            public readonly float AimHeightStand;
+
+            public BotTuning(float react, float spread, float shotSpread, float fireMul, float pauseMul, float range, float spdMul, float aimY)
+            {
+                ReactionDelay = react;
+                SpreadNormal = spread;
+                SpreadShotgun = shotSpread;
+                FireIntervalMul = fireMul;
+                BurstPauseMul = pauseMul;
+                DetectionRange = range;
+                SpeedMul = spdMul;
+                AimHeightStand = aimY;
+            }
+        }
+
+        // 0 = Easy, 1 = Normal, 2 = Hard, 3 = Insane
+        private static readonly BotTuning[] TuningTable =
+        {
+            new BotTuning(0.78f, 0.145f, 0.085f, 1.38f, 1.48f, 30f, 0.86f, 0.96f),
+            new BotTuning(0.42f, 0.088f, 0.060f, 1.00f, 1.00f, 42f, 1.00f, 1.10f),
+            new BotTuning(0.24f, 0.048f, 0.042f, 0.82f, 0.70f, 56f, 1.10f, 1.24f),
+            new BotTuning(0.14f, 0.024f, 0.028f, 0.68f, 0.45f, 70f, 1.18f, 1.38f)
+        };
+
+        private static BotTuning CurrentTuning =>
+            TuningTable[Mathf.Clamp(GameSettings.BotDifficultyIndex, 0, TuningTable.Length - 1)];
+
         private CharacterController _cc;
         private PlayerAvatar _avatar;
         private Vector3 _moveTarget;
@@ -88,17 +124,18 @@ namespace IronSight.Player
                 PickNewWaypoint();
             }
 
-            MoveToward(_moveTarget, 4.7f);
+            MoveToward(_moveTarget, 4.7f * CurrentTuning.SpeedMul);
         }
 
         private void HandleCombat(PlayerAvatar target, Vector3 aimPoint, float dist)
         {
+            BotTuning tune = CurrentTuning;
             Vector3 toTarget = aimPoint - transform.position;
             Vector3 flatTo = new Vector3(toTarget.x, 0f, toTarget.z);
             if (flatTo.sqrMagnitude > 0.04f)
             {
                 Quaternion desired = Quaternion.LookRotation(flatTo);
-                transform.rotation = Quaternion.Slerp(transform.rotation, desired, 5.2f * Time.deltaTime);
+                transform.rotation = Quaternion.Slerp(transform.rotation, desired, 5.2f * tune.SpeedMul * Time.deltaTime);
             }
 
             if (Time.time >= _strafeFlipTime)
@@ -115,11 +152,12 @@ namespace IronSight.Player
             if (dist > idealDist + (spec.IsMelee ? 0.4f : 4f)) moveDir += transform.forward * (spec.IsMelee ? 1.15f : 0.75f);
             else if (!spec.IsMelee && dist < idealDist - 4f && dist > 3f) moveDir -= transform.forward * 0.45f;
 
-            ApplyCcMove(moveDir.normalized * (spec.IsMelee ? 5.2f : 3.4f));
+            float baseCombatSpeed = (spec.IsMelee ? 4.8f : 3.4f) * spec.MoveSpeedMultiplier * tune.SpeedMul;
+            ApplyCcMove(moveDir.normalized * baseCombatSpeed);
 
             // Don't shoot if reloading, still reacting, or target is outside effective weapon range
             if (Time.time < _reloadUntil) return;
-            if (Time.time - _targetAcquiredAt < 0.42f) return;
+            if (Time.time - _targetAcquiredAt < tune.ReactionDelay) return;
             if (dist > spec.MaxRange * (spec.IsMelee ? 0.95f : 0.75f)) return;
 
             if (_magRemaining <= 0)
@@ -138,20 +176,19 @@ namespace IronSight.Player
 
             if (Time.time >= _nextFireTime)
             {
-                float intervalScale = spec.IsAutomatic ? Random.Range(1.7f, 2.5f) : Random.Range(1.5f, 2.3f);
-                _nextFireTime = Time.time + Mathf.Max(0.14f, spec.FireInterval * intervalScale);
+                float intervalScale = (spec.IsAutomatic ? Random.Range(1.7f, 2.5f) : Random.Range(1.5f, 2.3f)) * tune.FireIntervalMul;
+                _nextFireTime = Time.time + Mathf.Max(0.11f, spec.FireInterval * intervalScale);
                 _magRemaining--;
                 _burstShotsLeft--;
 
                 if (_burstShotsLeft <= 0)
                 {
-                    _burstPauseUntil = Time.time + (spec.IsAutomatic ? Random.Range(0.65f, 1.35f) : Random.Range(0.75f, 1.45f));
+                    _burstPauseUntil = Time.time + (spec.IsAutomatic ? Random.Range(0.65f, 1.35f) : Random.Range(0.75f, 1.45f)) * tune.BurstPauseMul;
                 }
 
                 Vector3 eye = transform.position + Vector3.up * 1.54f;
                 Vector3 dir = (aimPoint - eye).normalized;
-                // Natural human-level dispersion so bots aren't aimbots
-                float botSpread = spec.PelletsPerShot > 1 ? 0.06f : 0.088f;
+                float botSpread = spec.PelletsPerShot > 1 ? tune.SpreadShotgun : tune.SpreadNormal;
                 dir = FirstPersonController.ApplySpread(dir, botSpread);
                 GameManager.Instance.ServerProcessShot(_avatar.PlayerId, _avatar.CurrentWeapon, eye, dir, false, 0.0);
             }
@@ -233,8 +270,9 @@ namespace IronSight.Player
 
         private PlayerAvatar FindVisibleTarget(out Vector3 aimPoint, out float bestDist)
         {
+            BotTuning tune = CurrentTuning;
             aimPoint = Vector3.zero;
-            bestDist = 42f;
+            bestDist = tune.DetectionRange;
             PlayerAvatar best = null;
             Vector3 eye = transform.position + Vector3.up * 1.54f;
 
@@ -245,21 +283,32 @@ namespace IronSight.Player
                 if (cand == null || cand == _avatar || cand.IsDead) continue;
                 if (teamMode && cand.Team != 0 && cand.Team == _avatar.Team) continue;
 
-                // Aim reliably at center torso so headshots happen rarely & naturally
-                Vector3 targetPt = cand.transform.position + Vector3.up * 1.10f;
+                Vector3 targetPt = cand.IsProne
+                    ? cand.transform.position + Vector3.up * 0.35f
+                    : cand.transform.position + Vector3.up * (cand.IsCrouching ? tune.AimHeightStand * 0.72f : tune.AimHeightStand);
                 Vector3 to = targetPt - eye;
                 float dist = to.magnitude;
                 if (dist > bestDist || dist < 0.2f) continue;
 
-                if (Physics.Raycast(eye, to / dist, out RaycastHit hit, dist, ~0, QueryTriggerInteraction.Ignore))
+                RaycastHit[] losHits = Physics.RaycastAll(eye, to / dist, dist, ~0, QueryTriggerInteraction.Ignore);
+                System.Array.Sort(losHits, (a, b) => a.distance.CompareTo(b.distance));
+                foreach (RaycastHit hit in losHits)
                 {
                     Hitbox hb = hit.collider.GetComponent<Hitbox>();
-                    if (hb != null && hb.OwnerPlayerId == cand.PlayerId)
+                    if (hb != null)
                     {
-                        bestDist = dist;
-                        best = cand;
-                        aimPoint = targetPt;
+                        if (hb.OwnerPlayerId == _avatar.PlayerId) continue;
+                        if (hb.OwnerPlayerId == cand.PlayerId)
+                        {
+                            bestDist = dist;
+                            best = cand;
+                            aimPoint = targetPt;
+                        }
+                        break;
                     }
+                    if (hit.collider is CharacterController || hit.collider.GetComponentInParent<PlayerAvatar>() != null)
+                        continue;
+                    break;
                 }
             }
 

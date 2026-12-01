@@ -53,8 +53,12 @@ namespace IronSight.Networking
         public WeaponId Weapon;
         public bool IsDead;
         public bool IsCrouching;
+        public bool IsProne;
         public bool IsBot;
         public ushort PingMs;
+        public byte CharSkinIndex;
+        public byte HatIndex;
+        public byte GlassesIndex;
     }
 
     public struct SpawnerNetState
@@ -74,7 +78,13 @@ namespace IronSight.Networking
         private const byte Magic0 = (byte)'I';
         private const byte Magic1 = (byte)'S';
 
-        public static byte[] BuildConnectRequest(uint reliableSeq, string playerName, byte preferredTeam = 0)
+        public static byte[] BuildConnectRequest(
+            uint reliableSeq,
+            string playerName,
+            byte preferredTeam = 0,
+            byte charSkinIndex = 0,
+            byte hatIndex = 0,
+            byte glassesIndex = 0)
         {
             using var ms = new MemoryStream(64);
             using var bw = new BinaryWriter(ms, Encoding.UTF8);
@@ -82,6 +92,9 @@ namespace IronSight.Networking
             bw.Write(ProtocolVersion);
             bw.Write(playerName ?? "Player");
             bw.Write(preferredTeam);
+            bw.Write(charSkinIndex);
+            bw.Write(hatIndex);
+            bw.Write(glassesIndex);
             return ms.ToArray();
         }
 
@@ -157,9 +170,13 @@ namespace IronSight.Networking
             float yaw,
             float pitch,
             WeaponId weapon,
-            bool isCrouching)
+            bool isCrouching,
+            bool isProne = false,
+            byte charSkinIndex = 0,
+            byte hatIndex = 0,
+            byte glassesIndex = 0)
         {
-            using var ms = new MemoryStream(40);
+            using var ms = new MemoryStream(48);
             using var bw = new BinaryWriter(ms, Encoding.UTF8);
             WriteHeader(bw, PacketType.ClientInputState, 0);
             bw.Write(stateSeq);
@@ -168,6 +185,10 @@ namespace IronSight.Networking
             bw.Write(pitch);
             bw.Write((byte)weapon);
             bw.Write(isCrouching);
+            bw.Write(isProne);
+            bw.Write(charSkinIndex);
+            bw.Write(hatIndex);
+            bw.Write(glassesIndex);
             return ms.ToArray();
         }
 
@@ -214,8 +235,12 @@ namespace IronSight.Networking
                 if (p.IsDead) flags |= 1;
                 if (p.IsCrouching) flags |= 2;
                 if (p.IsBot) flags |= 4;
+                if (p.IsProne) flags |= 8;
                 bw.Write(flags);
                 bw.Write(p.PingMs);
+                bw.Write(p.CharSkinIndex);
+                bw.Write(p.HatIndex);
+                bw.Write(p.GlassesIndex);
             }
 
             byte sCount = (byte)Mathf.Min(spawners.Count, 255);
@@ -298,12 +323,13 @@ namespace IronSight.Networking
             return ms.ToArray();
         }
 
-        public static byte[] BuildWeaponPickupRequest(uint reliableSeq, byte spawnerId)
+        public static byte[] BuildWeaponPickupRequest(uint reliableSeq, byte spawnerId, byte replacedWeapon = 255)
         {
-            using var ms = new MemoryStream(12);
+            using var ms = new MemoryStream(14);
             using var bw = new BinaryWriter(ms, Encoding.UTF8);
             WriteHeader(bw, PacketType.WeaponPickupRequest, reliableSeq);
             bw.Write(spawnerId);
+            bw.Write(replacedWeapon);
             return ms.ToArray();
         }
 
@@ -341,12 +367,13 @@ namespace IronSight.Networking
             return ms.ToArray();
         }
 
-        public static byte[] BuildWeaponDropPickupRequest(uint reliableSeq, uint dropId)
+        public static byte[] BuildWeaponDropPickupRequest(uint reliableSeq, uint dropId, byte replacedWeapon = 255)
         {
-            using var ms = new MemoryStream(16);
+            using var ms = new MemoryStream(18);
             using var bw = new BinaryWriter(ms, Encoding.UTF8);
             WriteHeader(bw, PacketType.WeaponDropPickupRequest, reliableSeq);
             bw.Write(dropId);
+            bw.Write(replacedWeapon);
             return ms.ToArray();
         }
 

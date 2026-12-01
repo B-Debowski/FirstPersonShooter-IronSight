@@ -132,6 +132,32 @@ namespace IronSight.Core
             return mat;
         }
 
+        public static Material GetCowSpotMaterial()
+        {
+            const string key = "CharSkin_CowSpot";
+            if (Cache.TryGetValue(key, out Material existing) && existing != null)
+                return existing;
+
+            Texture2D tex = BuildCowSpotTexture(128);
+            var mat = MakeTexturedLit(key, tex, new Vector2(1.4f, 1.4f), 0.04f, 0.25f);
+            Cache[key] = mat;
+            return mat;
+        }
+
+        public static Material GetCircuitMaterial(Color baseCol, Color traceCol, string keySuffix)
+        {
+            string key = "CharSkin_Circuit_" + keySuffix;
+            if (Cache.TryGetValue(key, out Material existing) && existing != null)
+                return existing;
+
+            Texture2D tex = BuildCircuitTexture(128, baseCol, traceCol);
+            var mat = MakeTexturedLit(key, tex, new Vector2(1.5f, 1.5f), 0.35f, 0.65f);
+            mat.EnableKeyword("_EMISSION");
+            if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", traceCol * 0.45f);
+            Cache[key] = mat;
+            return mat;
+        }
+
         public static Material GetWaterMaterial()
         {
             const string key = "Arena_RiverWater";
@@ -286,6 +312,80 @@ namespace IronSight.Core
                         new Color(0.18f, 0.56f, 0.74f, 0.78f),
                         new Color(0.36f, 0.78f, 0.92f, 0.84f),
                         ripple * 0.6f);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
+        private static Texture2D BuildCowSpotTexture(int size)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true)
+            {
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear
+            };
+            var px = new Color[size * size];
+            Color cream = new Color(0.95f, 0.94f, 0.91f);
+            Color spot = new Color(0.10f, 0.09f, 0.10f);
+
+            // Procedural organic cow blotches
+            Vector2[] centers =
+            {
+                new Vector2(0.22f, 0.25f),
+                new Vector2(0.74f, 0.20f),
+                new Vector2(0.48f, 0.60f),
+                new Vector2(0.14f, 0.78f),
+                new Vector2(0.84f, 0.76f),
+                new Vector2(0.55f, 0.12f)
+            };
+            float[] radii = { 0.16f, 0.14f, 0.19f, 0.15f, 0.15f, 0.12f };
+
+            for (int y = 0; y < size; y++)
+            {
+                float v = (float)y / size;
+                for (int x = 0; x < size; x++)
+                {
+                    float u = (float)x / size;
+                    bool isSpot = false;
+                    for (int i = 0; i < centers.Length; i++)
+                    {
+                        float du = Mathf.Abs(u - centers[i].x);
+                        if (du > 0.5f) du = 1f - du;
+                        float dv = Mathf.Abs(v - centers[i].y);
+                        if (dv > 0.5f) dv = 1f - dv;
+                        float wobble = 0.03f * Mathf.Sin((u + v + i) * 18f);
+                        float d = Mathf.Sqrt(du * du + dv * dv);
+                        if (d < radii[i] + wobble)
+                        {
+                            isSpot = true;
+                            break;
+                        }
+                    }
+                    px[y * size + x] = isSpot ? spot : cream;
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
+        private static Texture2D BuildCircuitTexture(int size, Color bg, Color trace)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true)
+            {
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear
+            };
+            var px = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    bool line = ((x % 32 == 4) && (y % 64 < 44)) || ((y % 32 == 8) && (x % 64 < 42));
+                    bool node = ((x % 32 - 4) * (x % 32 - 4) + (y % 32 - 8) * (y % 32 - 8)) < 12;
+                    px[y * size + x] = (line || node) ? trace : bg;
                 }
             }
             tex.SetPixels(px);

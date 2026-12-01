@@ -25,6 +25,7 @@ namespace IronSight.Map
         private Transform _spinRoot;
         private TextMesh _label;
         private float _requestCooldown;
+        private float _spawnGrace;
 
         public static DroppedWeaponPickup Spawn(uint dropId, WeaponId weapon, Vector3 worldPos, float lifetime = DefaultLifetime)
         {
@@ -40,6 +41,7 @@ namespace IronSight.Map
             DropId = dropId;
             Weapon = weapon;
             TimeRemaining = lifetime;
+            _spawnGrace = 0.45f;
 
             if (!AllDrops.Contains(this))
                 AllDrops.Add(this);
@@ -108,7 +110,9 @@ namespace IronSight.Map
             }
 
             if (_requestCooldown > 0f) _requestCooldown -= Time.deltaTime;
+            if (_spawnGrace > 0f) _spawnGrace -= Time.deltaTime;
 
+            if (_spawnGrace > 0f) return;
             if (GameManager.Instance == null || GameManager.Instance.IsMatchOver) return;
             if (GameManager.Instance.Mode == MatchMode.GunGame) return;
 
@@ -121,18 +125,20 @@ namespace IronSight.Map
                 float d = Vector3.Distance(localAvatar.transform.position, transform.position);
                 if (d <= PickupRadius)
                 {
-                    bool alreadyHas = local.HasWeaponEquippedOrSlotted(Weapon);
+                    bool hasPrimary = local.HasPrimaryWeapon;
                     bool pressedE = Input.GetKeyDown(KeyCode.E);
-                    if ((!alreadyHas || pressedE) && _requestCooldown <= 0f)
+                    bool wantsPickup = pressedE || (!hasPrimary && Weapon != WeaponId.Pistol);
+                    if (wantsPickup && _requestCooldown <= 0f)
                     {
                         _requestCooldown = 0.5f;
+                        byte replacedWeapon = local.GetReplacedPrimaryWeaponByte(Weapon);
                         if (isAuthority)
                         {
-                            GameManager.Instance.ServerGrantDroppedWeaponPickup(localAvatar.PlayerId, DropId);
+                            GameManager.Instance.ServerGrantDroppedWeaponPickup(localAvatar.PlayerId, DropId, replacedWeapon);
                         }
                         else
                         {
-                            UdpNetworkManager.Instance.SendClientDropPickupRequest(DropId);
+                            UdpNetworkManager.Instance.SendClientDropPickupRequest(DropId, replacedWeapon);
                         }
                         return;
                     }

@@ -145,19 +145,21 @@ namespace IronSight.Map
                 float d = Vector3.Distance(localAvatar.transform.position, transform.position);
                 if (d <= PickupRadius)
                 {
-                    bool alreadyHas = local.HasWeaponEquippedOrSlotted(Weapon);
+                    bool hasPrimary = local.HasPrimaryWeapon;
                     bool pressedE = Input.GetKeyDown(KeyCode.E);
-                    // Auto-pickup if player doesn't have this primary yet, or press E to swap/refill
-                    if ((!alreadyHas || pressedE) && _requestCooldown <= 0f)
+                    // Walk-over auto-pickup ONLY when Slot 1 is empty (and not Pistol); otherwise require [E]
+                    bool wantsPickup = pressedE || (!hasPrimary && Weapon != WeaponId.Pistol);
+                    if (wantsPickup && _requestCooldown <= 0f)
                     {
                         _requestCooldown = 0.5f;
+                        byte replacedWeapon = local.GetReplacedPrimaryWeaponByte(Weapon);
                         if (isAuthority)
                         {
-                            GameManager.Instance.ServerGrantSpawnerPickup(localAvatar.PlayerId, SpawnerId);
+                            GameManager.Instance.ServerGrantSpawnerPickup(localAvatar.PlayerId, SpawnerId, replacedWeapon);
                         }
                         else
                         {
-                            UdpNetworkManager.Instance.SendClientPickupRequest(SpawnerId);
+                            UdpNetworkManager.Instance.SendClientPickupRequest(SpawnerId, replacedWeapon);
                         }
                         return;
                     }

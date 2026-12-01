@@ -24,18 +24,22 @@ namespace IronSight.Player
         private const float BaseWalkSpeed = 6.4f;
         private const float SprintMultiplier = 1.44f;
         private const float CrouchMultiplier = 0.58f;
+        private const float ProneMultiplier = 0.36f;
         private const float JumpSpeed = 7.6f;
         private const float Gravity = -21f;
         private const float StandHeight = 1.80f;
         private const float CrouchHeight = 1.24f;
+        private const float ProneHeight = 0.70f;
         private const float StandEyeY = 1.58f;
         private const float CrouchEyeY = 1.04f;
+        private const float ProneEyeY = 0.42f;
 
         private CharacterController _cc;
         private Camera _cam;
         private Transform _cameraPivot;
         private Transform _viewmodelRoot;
         private GameObject _viewmodelGun;
+        private WeaponId? _builtViewmodelWeapon;
         private Transform _viewmodelMuzzle;
         private Transform _viewmodelSight;
         private Transform _viewmodelMag;
@@ -54,8 +58,10 @@ namespace IronSight.Player
         private float _reloadEndTime;
         private bool _isReloading;
         private bool _isCrouching;
+        private bool _isProne;
         private bool _isSprinting;
         private bool _isAds;
+        private bool _isThirdPerson;
         private float _lastGroundedTime = -10f;
         private float _jumpBufferedUntil = -10f;
         private float _footstepAccum;
@@ -72,7 +78,9 @@ namespace IronSight.Player
         public float CurrentSpreadFactor { get; private set; }
         public bool IsAds => _isAds;
         public bool IsCrouching => _isCrouching;
+        public bool IsProne => _isProne;
         public bool IsSprinting => _isSprinting;
+        public bool IsThirdPerson => _isThirdPerson;
         public bool IsSniperScoped => _isAds && CurrentSpec.HasSniperScope && !IsReloading;
         public bool IsReloading => _isReloading;
         public float ReloadProgress => _isReloading
@@ -94,7 +102,7 @@ namespace IronSight.Player
             _avatar = avatar;
             _cam = cam;
             _cc = GetComponent<CharacterController>();
-            _cc.radius = 0.36f;
+            _cc.radius = 0.34f;
             _cc.height = StandHeight;
             _cc.center = new Vector3(0f, StandHeight * 0.5f, 0f);
             _cc.stepOffset = 0.45f;
@@ -151,6 +159,7 @@ namespace IronSight.Player
             _isReloading = false;
             _isAds = false;
             _isCrouching = false;
+            _isProne = false;
             _isSprinting = false;
             _recoilPitch = 0f;
             _recoilYaw = 0f;
@@ -168,7 +177,7 @@ namespace IronSight.Player
             _velocity = Vector3.zero;
             transform.rotation = Quaternion.Euler(0f, _yaw, 0f);
             if (_cc != null) _cc.enabled = true;
-            if (_avatar != null) _avatar.SetPoseImmediate(pos, yaw, 0f, false);
+            if (_avatar != null) _avatar.SetPoseImmediate(pos, yaw, 0f, false, false);
         }
 
         public void TriggerDamageCameraPunch()
@@ -184,7 +193,7 @@ namespace IronSight.Player
             {
                 _slots[1].Mag = spec.MagazineSize;
                 _slots[1].Reserve = spec.StartReserveAmmo;
-                SwitchToSlot(1);
+                SwitchToSlot(1, true);
                 return true;
             }
 
@@ -193,7 +202,7 @@ namespace IronSight.Player
                 _slots[0].Mag = spec.MagazineSize;
                 _slots[0].Reserve = spec.StartReserveAmmo;
                 _isReloading = false;
-                SwitchToSlot(0);
+                SwitchToSlot(0, true);
                 return true;
             }
 
@@ -204,14 +213,23 @@ namespace IronSight.Player
                 Reserve = spec.StartReserveAmmo
             };
             _isReloading = false;
-            SwitchToSlot(0);
+            SwitchToSlot(0, true);
             return true;
         }
+
+        public bool HasPrimaryWeapon => _slots[0] != null;
 
         public bool HasWeaponEquippedOrSlotted(WeaponId weapon)
         {
             if (weapon == WeaponId.Pistol) return false;
             return _slots[0] != null && _slots[0].Id == weapon;
+        }
+
+        public byte GetReplacedPrimaryWeaponByte(WeaponId incomingWeapon)
+        {
+            if (incomingWeapon != WeaponId.Pistol && _slots[0] != null && _slots[0].Id != incomingWeapon)
+                return (byte)_slots[0].Id;
+            return 255;
         }
 
         public void ForceEquipGunGameWeapon(WeaponId weapon)
@@ -240,6 +258,9 @@ namespace IronSight.Player
 
             if (canControl)
             {
+                if (Input.GetKeyDown(KeyCode.F5))
+                    _isThirdPerson = !_isThirdPerson;
+
                 HandleLook();
                 HandleMovement();
                 HandleWeaponActions();
@@ -291,7 +312,26 @@ namespace IronSight.Player
                 if (_velocity.y < 0f) _velocity.y = -2.5f;
             }
 
-            _isCrouching = Input.GetKey(KeyCode.C) || Input.GetKey(KeyCode.LeftControl);
+            if (Input.GetKeyDown(KeyCode.Z))
+            {
+                _isProne = !_isProne;
+                if (_isProne)
+                {
+                    _isCrouching = false;
+                    _isSprinting = false;
+                }
+            }
+
+            bool crouchHold = Input.GetKey(KeyCode.C) || Input.GetKey(KeyCode.LeftControl);
+            if (crouchHold)
+            {
+                _isCrouching = true;
+                _isProne = false;
+            }
+            else
+            {
+                _isCrouching = false;
+            }
 
             float h = Input.GetAxisRaw("Horizontal");
             float v = Input.GetAxisRaw("Vertical");
@@ -299,11 +339,12 @@ namespace IronSight.Player
             if (wishDir.sqrMagnitude > 1f) wishDir.Normalize();
 
             bool hasMoveInput = wishDir.sqrMagnitude > 0.01f;
-            bool wantsSprint = Input.GetKey(KeyCode.LeftShift) && !_isCrouching && !_isAds && hasMoveInput && v >= -0.05f;
+            bool wantsSprint = Input.GetKey(KeyCode.LeftShift) && !_isCrouching && !_isProne && !_isAds && hasMoveInput && v >= -0.05f;
             _isSprinting = wantsSprint && grounded;
 
             float speed = BaseWalkSpeed * CurrentSpec.MoveSpeedMultiplier;
-            if (_isCrouching) speed *= CrouchMultiplier;
+            if (_isProne) speed *= ProneMultiplier;
+            else if (_isCrouching) speed *= CrouchMultiplier;
             else if (wantsSprint) speed *= SprintMultiplier;
             else if (_isAds) speed *= 0.72f;
 
@@ -313,7 +354,14 @@ namespace IronSight.Player
 
             if (Input.GetKeyDown(KeyCode.Space) || Input.GetButtonDown("Jump"))
             {
-                _jumpBufferedUntil = Time.time + 0.12f;
+                if (_isProne)
+                {
+                    _isProne = false;
+                }
+                else
+                {
+                    _jumpBufferedUntil = Time.time + 0.12f;
+                }
             }
 
             // Coyote time + jump buffer for super-responsive jumping
@@ -321,6 +369,7 @@ namespace IronSight.Player
             {
                 _velocity.y = JumpSpeed;
                 _isCrouching = false;
+                _isProne = false;
                 _jumpBufferedUntil = -10f;
                 _lastGroundedTime = -10f;
             }
@@ -328,10 +377,10 @@ namespace IronSight.Player
             _velocity.y += Gravity * Time.deltaTime;
             _cc.Move(_velocity * Time.deltaTime);
 
-            float targetH = _isCrouching ? CrouchHeight : StandHeight;
+            float targetH = _isProne ? ProneHeight : (_isCrouching ? CrouchHeight : StandHeight);
             _cc.height = Mathf.Lerp(_cc.height, targetH, 14f * Time.deltaTime);
             _cc.center = new Vector3(0f, _cc.height * 0.5f, 0f);
-            float targetEye = _isCrouching ? CrouchEyeY : StandEyeY;
+            float targetEye = _isProne ? ProneEyeY : (_isCrouching ? CrouchEyeY : StandEyeY);
             Vector3 pivotPos = _cameraPivot.localPosition;
             pivotPos.y = Mathf.Lerp(pivotPos.y, targetEye, 14f * Time.deltaTime);
             _cameraPivot.localPosition = pivotPos;
@@ -340,7 +389,7 @@ namespace IronSight.Player
             CurrentSpreadFactor = Mathf.Clamp01(flatSpeed / 8.5f);
             if (grounded && flatSpeed > 1.4f)
             {
-                float stepRate = wantsSprint ? 2.95f : (_isCrouching ? 1.55f : 2.15f);
+                float stepRate = wantsSprint ? 2.95f : (_isProne ? 1.15f : (_isCrouching ? 1.55f : 2.15f));
                 _footstepAccum += Time.deltaTime * stepRate;
                 if (_footstepAccum >= 1f)
                 {
@@ -385,10 +434,12 @@ namespace IronSight.Player
             }
         }
 
-        private void SwitchToSlot(int slotIndex)
+        private void SwitchToSlot(int slotIndex, bool forceRebuild = false)
         {
             if (slotIndex < 0 || slotIndex > 1 || _slots[slotIndex] == null) return;
-            if (_activeSlot == slotIndex && _viewmodelGun != null) return;
+            WeaponId targetId = _slots[slotIndex].Id;
+            if (!forceRebuild && _activeSlot == slotIndex && _viewmodelGun != null && _builtViewmodelWeapon == targetId)
+                return;
             _activeSlot = slotIndex;
             _isReloading = false;
             _isAds = false;
@@ -455,9 +506,10 @@ namespace IronSight.Player
             }
 
             float spread = spec.BaseSpread * (_isAds ? spec.AdsSpreadMultiplier : 1f);
+            if (_isProne) spread *= 0.72f;
             spread += CurrentSpreadFactor * (_isAds ? 0.0025f : 0.012f);
 
-            Vector3 origin = _cam.transform.position;
+            Vector3 origin = (_isThirdPerson && !IsSniperScoped) ? _cameraPivot.position : _cam.transform.position;
             Vector3 forward = _cam.transform.forward;
             Vector3 shotDir = spec.PelletsPerShot == 1 ? ApplySpread(forward, spread) : forward;
 
@@ -479,17 +531,30 @@ namespace IronSight.Player
 
         private void SpawnPredictiveTracers(WeaponSpec spec, Vector3 origin, Vector3 baseDir)
         {
-            Vector3 muzzleStart = ViewmodelMuzzleWorldPos;
+            Vector3 muzzleStart = _isThirdPerson ? _avatar.MuzzleWorldPos : ViewmodelMuzzleWorldPos;
             int count = spec.PelletsPerShot;
             for (int i = 0; i < count; i++)
             {
                 Vector3 dir = count == 1 ? baseDir : ApplySpread(baseDir, spec.BaseSpread * (_isAds ? spec.AdsSpreadMultiplier : 1f));
                 Vector3 end = origin + dir * spec.MaxRange;
-                if (Physics.Raycast(origin, dir, out RaycastHit hit, spec.MaxRange, ~0, QueryTriggerInteraction.Ignore))
+                RaycastHit[] hits = Physics.RaycastAll(origin, dir, spec.MaxRange, ~0, QueryTriggerInteraction.Ignore);
+                System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+                foreach (RaycastHit hit in hits)
                 {
-                    end = hit.point;
                     Hitbox hb = hit.collider.GetComponent<Hitbox>();
-                    SpawnImpactSparks(hit.point, hit.normal, hb != null && hb.IsHeadshot, hb != null);
+                    if (hb != null)
+                    {
+                        if (hb.OwnerPlayerId == _avatar.PlayerId) continue;
+                        end = hit.point;
+                        SpawnImpactSparks(hit.point, hit.normal, hb.IsHeadshot, true);
+                        break;
+                    }
+                    if (hit.collider is CharacterController || hit.collider.GetComponentInParent<PlayerAvatar>() != null)
+                        continue;
+
+                    end = hit.point;
+                    SpawnImpactSparks(hit.point, hit.normal, false, false);
+                    break;
                 }
                 SpawnTracer(muzzleStart, end, spec.AccentColor);
             }
@@ -497,10 +562,40 @@ namespace IronSight.Player
 
         private void UpdateCameraAndViewmodel(bool canControl)
         {
+            if (_builtViewmodelWeapon != CurrentSpec.Id)
+            {
+                RebuildViewmodel();
+            }
+
             WeaponSpec spec = CurrentSpec;
             float baseFov = GameSettings.FieldOfView + (_isSprinting ? 4.5f : 0f);
             float targetFov = _isAds ? spec.AdsFov : baseFov;
             _cam.fieldOfView = Mathf.Lerp(_cam.fieldOfView, targetFov, 15f * Time.deltaTime);
+
+            bool activeThirdPerson = _isThirdPerson && !IsSniperScoped && !_avatar.IsDead;
+            _avatar.SetThirdPersonSelfView(activeThirdPerson);
+            if (_viewmodelRoot != null && _viewmodelRoot.gameObject.activeSelf == activeThirdPerson)
+                _viewmodelRoot.gameObject.SetActive(!activeThirdPerson);
+
+            if (activeThirdPerson)
+            {
+                Vector3 desiredOffset = new Vector3(0.46f, 0.25f, -2.55f);
+                Vector3 worldGoal = _cameraPivot.TransformPoint(desiredOffset);
+                Vector3 toGoal = worldGoal - _cameraPivot.position;
+                float dist = toGoal.magnitude;
+                if (dist > 0.05f && Physics.SphereCast(_cameraPivot.position, 0.16f, toGoal / dist, out RaycastHit camHit, dist, 1, QueryTriggerInteraction.Ignore))
+                {
+                    if (camHit.collider.GetComponentInParent<PlayerAvatar>() == null)
+                        worldGoal = _cameraPivot.position + (toGoal / dist) * Mathf.Max(0.4f, camHit.distance - 0.12f);
+                }
+                _cam.transform.position = Vector3.Lerp(_cam.transform.position, worldGoal, 20f * Time.deltaTime);
+                _cam.transform.localRotation = Quaternion.identity;
+            }
+            else
+            {
+                _cam.transform.localPosition = Vector3.Lerp(_cam.transform.localPosition, Vector3.zero, 24f * Time.deltaTime);
+                _cam.transform.localRotation = Quaternion.identity;
+            }
 
             if (_muzzleFlashTimer > 0f)
             {
@@ -606,7 +701,11 @@ namespace IronSight.Player
 
         private void SyncLocalAvatarAndNetwork()
         {
-            _avatar.SetPoseImmediate(transform.position, _yaw, _pitch, _isCrouching);
+            byte cSkin = EconomyManager.GetEquippedCharSkinIndex();
+            byte cHat = EconomyManager.GetEquippedHatIndex();
+            byte cGlass = EconomyManager.GetEquippedGlassesIndex();
+            _avatar.SetCosmetics(cSkin, cHat, cGlass);
+            _avatar.SetPoseImmediate(transform.position, _yaw, _pitch, _isCrouching, _isProne);
             _avatar.SetEquippedWeapon(CurrentSpec.Id);
 
             if (UdpNetworkManager.Instance != null && UdpNetworkManager.Instance.Role == NetworkRole.Client)
@@ -620,7 +719,11 @@ namespace IronSight.Player
                         _yaw,
                         _pitch,
                         CurrentSpec.Id,
-                        _isCrouching);
+                        _isCrouching,
+                        _isProne,
+                        cSkin,
+                        cHat,
+                        cGlass);
                 }
             }
         }
@@ -631,12 +734,14 @@ namespace IronSight.Player
             for (int i = _viewmodelRoot.childCount - 1; i >= 0; i--)
             {
                 GameObject old = _viewmodelRoot.GetChild(i).gameObject;
+                old.transform.SetParent(null, false);
                 old.SetActive(false);
                 Destroy(old);
             }
             _viewmodelGun = null;
 
             WeaponId id = CurrentSpec.Id;
+            _builtViewmodelWeapon = id;
             _viewmodelGun = WeaponModelBuilder.BuildModel(id, false, out _viewmodelMuzzle, out _viewmodelSight, out _viewmodelMag);
             _viewmodelGun.transform.SetParent(_viewmodelRoot, false);
             EconomyManager.ApplyEquippedSkinToModel(_viewmodelGun, id);

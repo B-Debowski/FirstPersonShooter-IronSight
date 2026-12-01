@@ -68,10 +68,18 @@ namespace IronSight.Editor
             int katanaDmg = WeaponDatabase.ComputeDamage(WeaponId.Katana, false, 1f);
             if (katanaDmg * 3 < 100 || katanaDmg * 2 >= 100)
                 throw new Exception($"Katana should kill in exactly 3 body hits, got {katanaDmg}");
+            if (WeaponDatabase.Get(WeaponId.Katana).MoveSpeedMultiplier < 1.38f)
+                throw new Exception("Katana must boost movement speed significantly!");
             if (WeaponDatabase.ComputeDamage(WeaponId.Sniper, true, 240f) < 100)
                 throw new Exception("Sniper headshot must 1-shot at max range!");
             if (WeaponDatabase.ComputeDamage(WeaponId.Shotgun, false, 15f) >= WeaponDatabase.ComputeDamage(WeaponId.Shotgun, false, 2f))
                 throw new Exception("Shotgun damage must fall off at distance!");
+
+            // 1b. Verify Character Skins (incl. Cow Costume), Hats, and Glasses
+            if (!EconomyManager.CharacterSkins.Exists(c => c.Id == "cow_costume"))
+                throw new Exception("Missing cow_costume character skin!");
+            if (EconomyManager.Hats.Count < 6 || EconomyManager.Glasses.Count < 5)
+                throw new Exception("Expected full Hat and Glasses catalog in EconomyManager!");
 
             // 2. Verify WeaponModelBuilder for all 11 weapons (muzzle + ADS sight + mag)
             foreach (WeaponSpec spec in WeaponDatabase.All())
@@ -105,10 +113,14 @@ namespace IronSight.Editor
                     throw new Exception($"Missing map spawner for weapon {spec.Id}");
             }
 
-            // 4. Verify PlayerAvatar Head (2x) vs Body (1x) hitboxes
+            // 4. Verify PlayerAvatar Head (2x) vs Body (1x) hitboxes, Prone pose, & Cosmetics (incl. Cow Costume)
             var avGo = new GameObject("VerifyAvatar");
             PlayerAvatar av = avGo.AddComponent<PlayerAvatar>();
-            av.Initialize(99, "TestUnit", false, false, Color.cyan);
+            byte cowIdx = (byte)EconomyManager.CharacterSkins.FindIndex(s => s.Id == "cow_costume");
+            av.Initialize(99, "TestUnit", false, false, Color.cyan, 0, cowIdx, 2, 1);
+            av.SetPoseImmediate(Vector3.zero, 0f, 0f, false, true);
+            if (!av.IsProne || av.CharSkinIndex != cowIdx)
+                throw new Exception("PlayerAvatar Prone pose or Cow cosmetics failed to initialize.");
             Hitbox[] hitboxes = avGo.GetComponentsInChildren<Hitbox>();
             bool foundHead = false;
             bool foundBody = false;
@@ -159,9 +171,13 @@ namespace IronSight.Editor
                     Deaths = 2,
                     Weapon = WeaponId.Sniper,
                     IsDead = false,
-                    IsCrouching = true,
+                    IsCrouching = false,
+                    IsProne = true,
                     IsBot = false,
-                    PingMs = 14
+                    PingMs = 14,
+                    CharSkinIndex = 2,
+                    HatIndex = 3,
+                    GlassesIndex = 1
                 }
             };
             var spawners = new List<SpawnerNetState>
