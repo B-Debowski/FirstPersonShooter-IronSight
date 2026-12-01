@@ -92,7 +92,7 @@ namespace IronSight.Networking
         private byte _nextAssignablePlayerId = 2;
 
         // Events consumed by GameManager / UI
-        public event Action<byte, ushort, byte, string> OnConnectAccepted; // localId, targetKills, hostId, hostName
+        public event Action<byte, ushort, MatchMode, byte, string> OnConnectAccepted; // localId, targetKills, mode, hostId, hostName
         public event Action<string> OnConnectRejected;
         public event Action<string> OnDisconnected;
         public event Action<RemotePeerInfo> OnPeerConnected;
@@ -100,10 +100,13 @@ namespace IronSight.Networking
         public event Action<byte, Vector3, float, float, WeaponId, bool> OnClientInputState;
         public event Action<byte, WeaponId, Vector3, Vector3, bool> OnClientFireEvent;
         public event Action<byte, byte> OnClientPickupRequest;
-        public event Action<uint, ushort, List<PlayerNetState>, List<SpawnerNetState>> OnWorldSnapshot;
+        public event Action<byte, uint> OnClientDropPickupRequest;
+        public event Action<uint, ushort, MatchMode, List<PlayerNetState>, List<SpawnerNetState>> OnWorldSnapshot;
         public event Action<byte, byte, WeaponId, ushort, bool, Vector3, Vector3, byte> OnDamageFeedback;
         public event Action<byte, string, byte, string, WeaponId, bool, ushort, ushort> OnKillEvent;
         public event Action<byte, byte, WeaponId> OnWeaponPickupGranted;
+        public event Action<uint, WeaponId, Vector3, float> OnWeaponDropSpawn;
+        public event Action<byte, uint, WeaponId> OnWeaponDropPickupGranted;
         public event Action<bool, byte, string> OnMatchStateEvent;
         public event Action OnNatInfoUpdated;
 
@@ -505,10 +508,13 @@ namespace IronSight.Networking
                     return;
                 }
 
+                ushort targetKills = Core.GameManager.Instance != null ? (ushort)Core.GameManager.Instance.TargetKills : (ushort)15;
+                MatchMode mode = Core.GameManager.Instance != null ? Core.GameManager.Instance.Mode : MatchMode.Deathmatch;
+
                 if (_peersByEndpoint.TryGetValue(epKey, out RemotePeerInfo existing))
                 {
                     existing.LastHeardTime = now;
-                    SendReliable(UdpPacket.BuildConnectAccept(NextSeq(), existing.PlayerId, 15, 1, Core.GameSettings.PlayerName), sender);
+                    SendReliable(UdpPacket.BuildConnectAccept(NextSeq(), existing.PlayerId, targetKills, mode, 1, Core.GameSettings.PlayerName), sender);
                     return;
                 }
 
@@ -529,8 +535,7 @@ namespace IronSight.Networking
                 _peersByEndpoint[epKey] = info;
                 _peersById[newId] = info;
 
-                ushort targetKills = Core.GameManager.Instance != null ? (ushort)Core.GameManager.Instance.TargetKills : (ushort)15;
-                SendReliable(UdpPacket.BuildConnectAccept(NextSeq(), newId, targetKills, 1, Core.GameSettings.PlayerName), sender);
+                SendReliable(UdpPacket.BuildConnectAccept(NextSeq(), newId, targetKills, mode, 1, Core.GameSettings.PlayerName), sender);
                 OnPeerConnected?.Invoke(info);
                 return;
             }
@@ -584,6 +589,13 @@ namespace IronSight.Networking
                     OnClientPickupRequest?.Invoke(peer.PlayerId, spawnerId);
                     break;
                 }
+
+                case PacketType.WeaponDropPickupRequest:
+                {
+                    uint dropId = br.ReadUInt32();
+                    OnClientDropPickupRequest?.Invoke(peer.PlayerId, dropId);
+                    break;
+                }
             }
         }
 
@@ -595,6 +607,7 @@ namespace IronSight.Networking
                 {
                     byte assignedId = br.ReadByte();
                     ushort targetKills = br.ReadUInt16();
+                    MatchMode mode = (MatchMode)br.ReadByte();
                     byte hostId = br.ReadByte();
                     string hostName = br.ReadString();
 
@@ -602,7 +615,7 @@ namespace IronSight.Networking
                     IsConnectedToHost = true;
                     _hostLastHeardTime = now;
                     LastStatusMessage = $"Connected to {sender}";
-                    OnConnectAccepted?.Invoke(assignedId, targetKills, hostId, hostName);
+                    OnConnectAccepted?.Invoke(assignedId, targetKills, mode, hostId, hostName);
                     break;
                 }
 
@@ -636,6 +649,7 @@ namespace IronSight.Networking
                     _lastServerSnapshotTick = tick;
 
                     ushort targetKills = br.ReadUInt16();
+                    MatchMode mode = (MatchMode)br.ReadByte();
                     byte pCount = br.ReadByte();
                     var players = new List<PlayerNetState>(pCount);
                     for (int i = 0; i < pCount; i++)
@@ -672,7 +686,7 @@ namespace IronSight.Networking
                         });
                     }
 
-                    OnWorldSnapshot?.Invoke(tick, targetKills, players, spawners);
+                    OnWorldSnapshot?.Invoke(tick, targetKills, mode, players, spawners);
                     break;
                 }
 
@@ -721,6 +735,25 @@ namespace IronSight.Networking
                     OnMatchStateEvent?.Invoke(over, winnerId, winnerName);
                     break;
                 }
+
+                case PacketType.WeaponDropSpawn:
+                {
+                    uint dropId = br.ReadUInt32();
+                    WeaponId w = (WeaponId)br.ReadByte();
+                    Vector3 pos = UdpPacket.ReadVector3(br);
+                    float life = br.ReadSingle();
+                    OnWeaponDropSpawn?.Invoke(dropId, w, pos, life);
+                    break;
+                }
+
+                case PacketType.WeaponDropPickupGranted:
+                {
+                    byte pid = br.ReadByte();
+                    uint dropId = br.ReadUInt32();
+                    WeaponId w = (WeaponId)br.ReadByte();
+                    OnWeaponDropPickupGranted?.Invoke(pid, dropId, w);
+                    break;
+                }
             }
         }
 
@@ -749,10 +782,18 @@ namespace IronSight.Networking
             SendReliable(pkt, seq, _hostEndPoint);
         }
 
-        public void BroadcastWorldSnapshot(uint tick, ushort targetKills, List<PlayerNetState> players, List<SpawnerNetState> spawners)
+        public void SendClientDropPickupRequest(uint dropId)
+        {
+            if (Role != NetworkRole.Client || !IsConnectedToHost || _hostEndPoint == null) return;
+            uint seq = NextSeq();
+            byte[] pkt = UdpPacket.BuildWeaponDropPickupRequest(seq, dropId);
+            SendReliable(pkt, seq, _hostEndPoint);
+        }
+
+        public void BroadcastWorldSnapshot(uint tick, ushort targetKills, MatchMode mode, List<PlayerNetState> players, List<SpawnerNetState> spawners)
         {
             if (Role != NetworkRole.Host || _peersById.Count == 0) return;
-            byte[] pkt = UdpPacket.BuildWorldSnapshot(tick, targetKills, players, spawners);
+            byte[] pkt = UdpPacket.BuildWorldSnapshot(tick, targetKills, mode, players, spawners);
             foreach (RemotePeerInfo peer in _peersById.Values)
             {
                 SendRaw(pkt, peer.EndPoint);
@@ -799,6 +840,28 @@ namespace IronSight.Networking
             {
                 uint seq = NextSeq();
                 byte[] pkt = UdpPacket.BuildMatchStateEvent(seq, matchOver, winnerId, winnerName);
+                SendReliable(pkt, seq, peer.EndPoint);
+            }
+        }
+
+        public void BroadcastWeaponDropSpawn(uint dropId, WeaponId weapon, Vector3 pos, float lifetime)
+        {
+            if (Role != NetworkRole.Host || _peersById.Count == 0) return;
+            foreach (RemotePeerInfo peer in _peersById.Values)
+            {
+                uint seq = NextSeq();
+                byte[] pkt = UdpPacket.BuildWeaponDropSpawn(seq, dropId, weapon, pos, lifetime);
+                SendReliable(pkt, seq, peer.EndPoint);
+            }
+        }
+
+        public void BroadcastWeaponDropPickupGranted(byte playerId, uint dropId, WeaponId weapon)
+        {
+            if (Role != NetworkRole.Host || _peersById.Count == 0) return;
+            foreach (RemotePeerInfo peer in _peersById.Values)
+            {
+                uint seq = NextSeq();
+                byte[] pkt = UdpPacket.BuildWeaponDropPickupGranted(seq, playerId, dropId, weapon);
                 SendReliable(pkt, seq, peer.EndPoint);
             }
         }

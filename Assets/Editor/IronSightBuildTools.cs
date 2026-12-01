@@ -48,24 +48,32 @@ namespace IronSight.Editor
         {
             PrepareShaderAnchors();
 
-            // 1. Verify all 5 weapons & strict 2x headshot damage
+            // 1. Verify all 10 weapons, strict 2x headshot damage at all distances, and Gun Game ladder
             int weaponCount = 0;
             foreach (WeaponSpec spec in WeaponDatabase.All())
             {
                 weaponCount++;
-                int body = WeaponDatabase.ComputeDamage(spec.Id, false);
-                int head = WeaponDatabase.ComputeDamage(spec.Id, true);
-                if (body <= 0 || head != body * 2)
-                    throw new Exception($"Headshot 2x check failed for {spec.Id}: body={body}, head={head}");
+                int bodyNear = WeaponDatabase.ComputeDamage(spec.Id, false, 0f);
+                int headNear = WeaponDatabase.ComputeDamage(spec.Id, true, 0f);
+                int bodyFar = WeaponDatabase.ComputeDamage(spec.Id, false, 50f);
+                int headFar = WeaponDatabase.ComputeDamage(spec.Id, true, 50f);
+                if (bodyNear <= 0 || headNear != bodyNear * 2 || headFar != bodyFar * 2)
+                    throw new Exception($"Headshot 2x check failed for {spec.Id}");
             }
-            if (weaponCount != 5)
-                throw new Exception($"Expected 5 weapons, found {weaponCount}");
+            if (weaponCount != 10)
+                throw new Exception($"Expected 10 weapons, found {weaponCount}");
+            if (WeaponDatabase.GunGameOrder.Length != 10)
+                throw new Exception($"Expected 10 GunGameOrder weapons, found {WeaponDatabase.GunGameOrder.Length}");
+            if (WeaponDatabase.ComputeDamage(WeaponId.Sniper, true, 240f) < 100)
+                throw new Exception("Sniper headshot must 1-shot at max range!");
+            if (WeaponDatabase.ComputeDamage(WeaponId.Shotgun, false, 15f) >= WeaponDatabase.ComputeDamage(WeaponId.Shotgun, false, 2f))
+                throw new Exception("Shotgun damage must fall off at distance!");
 
-            // 2. Verify WeaponModelBuilder for all 5 weapons (muzzle + ADS sight)
+            // 2. Verify WeaponModelBuilder for all 10 weapons (muzzle + ADS sight + mag)
             foreach (WeaponSpec spec in WeaponDatabase.All())
             {
-                GameObject gun = WeaponModelBuilder.BuildModel(spec.Id, false, out Transform muzzle, out Transform sight);
-                if (gun == null || muzzle == null || sight == null)
+                GameObject gun = WeaponModelBuilder.BuildModel(spec.Id, false, out Transform muzzle, out Transform sight, out Transform mag);
+                if (gun == null || muzzle == null || sight == null || mag == null)
                     throw new Exception($"WeaponModelBuilder failed for {spec.Id}");
                 UnityEngine.Object.DestroyImmediate(gun);
             }
@@ -156,7 +164,7 @@ namespace IronSight.Editor
                 new SpawnerNetState { SpawnerId = 1, IsAvailable = false, RespawnRemaining = 6.5f }
             };
 
-            byte[] snap = UdpPacket.BuildWorldSnapshot(42, 15, players, spawners);
+            byte[] snap = UdpPacket.BuildWorldSnapshot(42, 15, MatchMode.GunGame, players, spawners);
             if (!UdpPacket.TryReadHeader(snap, snap.Length, out PacketType pType, out uint relSeq, out var br))
                 throw new Exception("Failed to parse WorldSnapshot header.");
             using (br)
@@ -165,8 +173,9 @@ namespace IronSight.Editor
                     throw new Exception("Unexpected WorldSnapshot header values.");
                 uint tick = br.ReadUInt32();
                 ushort tk = br.ReadUInt16();
+                MatchMode mode = (MatchMode)br.ReadByte();
                 byte pc = br.ReadByte();
-                if (tick != 42 || tk != 15 || pc != 1)
+                if (tick != 42 || tk != 15 || mode != MatchMode.GunGame || pc != 1)
                     throw new Exception("WorldSnapshot payload mismatch.");
             }
 
@@ -197,7 +206,7 @@ namespace IronSight.Editor
                     throw new Exception("ConnectRequest fields mismatch.");
             }
 
-            byte[] acc = UdpPacket.BuildConnectAccept(202, 2, 15, 1, "HostTester");
+            byte[] acc = UdpPacket.BuildConnectAccept(202, 2, 15, MatchMode.GunGame, 1, "HostTester");
             serverSock.SendTo(acc, fromClient);
 
             EndPoint fromServer = new IPEndPoint(IPAddress.Any, 0);

@@ -38,6 +38,8 @@ namespace IronSight.Player
         private GameObject _viewmodelGun;
         private Transform _viewmodelMuzzle;
         private Transform _viewmodelSight;
+        private Transform _viewmodelMag;
+        private Vector3 _viewmodelMagBasePos;
         private GameObject _muzzleFlashSphere;
         private float _muzzleFlashTimer;
 
@@ -189,6 +191,23 @@ namespace IronSight.Player
         {
             if (weapon == WeaponId.Pistol) return false;
             return _slots[0] != null && _slots[0].Id == weapon;
+        }
+
+        public void ForceEquipGunGameWeapon(WeaponId weapon)
+        {
+            WeaponSpec spec = WeaponDatabase.Get(weapon);
+            _slots[0] = new WeaponSlotState
+            {
+                Id = weapon,
+                Mag = spec.MagazineSize,
+                Reserve = spec.StartReserveAmmo
+            };
+            _slots[1] = null;
+            _activeSlot = 0;
+            _isReloading = false;
+            _isAds = false;
+            RebuildViewmodel();
+            _gunKickZ = -0.05f;
         }
 
         private void Update()
@@ -483,12 +502,48 @@ namespace IronSight.Player
                 }
 
                 Vector3 targetPos = (_isAds ? adsOffset : hipOffset) + new Vector3(bobX, bobY, _gunKickZ);
-                if (_isReloading) targetPos += new Vector3(0.04f, -0.14f, 0f);
+                float reloadPitch = 0f;
+                float reloadYaw = 0f;
+                float reloadRoll = 0f;
+
+                if (_isReloading)
+                {
+                    float p = ReloadProgress;
+                    // Smooth tactical reload animation:
+                    // 0..0.25: tilt weapon left & drop magazine
+                    // 0.25..0.72: insert fresh magazine upward
+                    // 0.72..1.00: rack bolt & snap back to ready pose
+                    float tiltBlend = Mathf.Sin(Mathf.Clamp01(p / 0.85f) * Mathf.PI);
+                    float boltKick = (p >= 0.74f && p <= 0.90f)
+                        ? Mathf.Sin(((p - 0.74f) / 0.16f) * Mathf.PI)
+                        : 0f;
+
+                    targetPos += new Vector3(-0.04f * tiltBlend, -0.09f * tiltBlend - 0.02f * boltKick, -0.05f * boltKick);
+                    reloadPitch = 16f * tiltBlend - 8f * boltKick;
+                    reloadYaw = -22f * tiltBlend;
+                    reloadRoll = 28f * tiltBlend;
+
+                    if (_viewmodelMag != null)
+                    {
+                        float dropAmount = 0f;
+                        if (p < 0.30f) dropAmount = Mathf.SmoothStep(0f, 1f, p / 0.30f);
+                        else if (p < 0.50f) dropAmount = 1f;
+                        else if (p < 0.74f) dropAmount = 1f - Mathf.SmoothStep(0f, 1f, (p - 0.50f) / 0.24f);
+
+                        _viewmodelMag.gameObject.SetActive(p < 0.30f || p > 0.44f);
+                        _viewmodelMag.localPosition = _viewmodelMagBasePos + new Vector3(0f, -0.22f * dropAmount, -0.04f * dropAmount);
+                    }
+                }
+                else if (_viewmodelMag != null)
+                {
+                    if (!_viewmodelMag.gameObject.activeSelf) _viewmodelMag.gameObject.SetActive(true);
+                    _viewmodelMag.localPosition = Vector3.Lerp(_viewmodelMag.localPosition, _viewmodelMagBasePos, 24f * Time.deltaTime);
+                }
 
                 _viewmodelRoot.localPosition = Vector3.Lerp(_viewmodelRoot.localPosition, targetPos, 20f * Time.deltaTime);
 
                 float sprintYaw = _isSprinting ? -14f : 0f;
-                Quaternion targetRot = Quaternion.Euler(_gunKickRot + (_isReloading ? 34f : 0f), _isReloading ? -18f : sprintYaw, 0f);
+                Quaternion targetRot = Quaternion.Euler(_gunKickRot + reloadPitch, sprintYaw + reloadYaw, reloadRoll);
                 _viewmodelRoot.localRotation = Quaternion.Slerp(_viewmodelRoot.localRotation, targetRot, 18f * Time.deltaTime);
 
                 _gunKickZ = Mathf.MoveTowards(_gunKickZ, 0f, 0.45f * Time.deltaTime);
@@ -521,8 +576,9 @@ namespace IronSight.Player
         {
             if (_viewmodelGun != null) Destroy(_viewmodelGun);
             WeaponId id = CurrentSpec.Id;
-            _viewmodelGun = WeaponModelBuilder.BuildModel(id, false, out _viewmodelMuzzle, out _viewmodelSight);
+            _viewmodelGun = WeaponModelBuilder.BuildModel(id, false, out _viewmodelMuzzle, out _viewmodelSight, out _viewmodelMag);
             _viewmodelGun.transform.SetParent(_viewmodelRoot, false);
+            _viewmodelMagBasePos = _viewmodelMag != null ? _viewmodelMag.localPosition : Vector3.zero;
 
             foreach (Renderer r in _viewmodelGun.GetComponentsInChildren<Renderer>())
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;

@@ -86,21 +86,21 @@ namespace IronSight.Player
             _bodyRoot = new GameObject("BodyRoot").transform;
             _bodyRoot.SetParent(transform, false);
 
-            // Legs (Body hitbox)
-            CreateHitPart("LegL", PrimitiveType.Cube, new Vector3(-0.15f, 0.42f, 0f), new Vector3(0.20f, 0.84f, 0.22f), darkMat, false);
-            CreateHitPart("LegR", PrimitiveType.Cube, new Vector3(0.15f, 0.42f, 0f), new Vector3(0.20f, 0.84f, 0.22f), darkMat, false);
+            // Legs (slightly forgiving hitbox)
+            CreateHitPart("LegL", PrimitiveType.Cube, new Vector3(-0.15f, 0.42f, 0f), new Vector3(0.20f, 0.84f, 0.22f), darkMat, false, new Vector3(1.20f, 1.04f, 1.22f));
+            CreateHitPart("LegR", PrimitiveType.Cube, new Vector3(0.15f, 0.42f, 0f), new Vector3(0.20f, 0.84f, 0.22f), darkMat, false, new Vector3(1.20f, 1.04f, 1.22f));
 
-            // Torso (Body hitbox: strictly below y=1.44 so head shots never get blocked)
-            CreateHitPart("Torso", PrimitiveType.Cube, new Vector3(0f, 1.12f, 0f), new Vector3(0.52f, 0.58f, 0.30f), armorMat, false);
+            // Torso (strictly below y=1.39 so head shots never get swallowed by torso)
+            CreateHitPart("Torso", PrimitiveType.Cube, new Vector3(0f, 1.09f, 0f), new Vector3(0.52f, 0.56f, 0.30f), armorMat, false, new Vector3(1.22f, 1.05f, 1.28f));
 
             // Arms
-            CreateHitPart("ArmL", PrimitiveType.Cube, new Vector3(-0.34f, 1.14f, 0.10f), new Vector3(0.15f, 0.48f, 0.18f), darkMat, false);
-            CreateHitPart("ArmR", PrimitiveType.Cube, new Vector3(0.34f, 1.14f, 0.16f), new Vector3(0.15f, 0.48f, 0.22f), darkMat, false);
+            CreateHitPart("ArmL", PrimitiveType.Cube, new Vector3(-0.34f, 1.12f, 0.10f), new Vector3(0.15f, 0.48f, 0.18f), darkMat, false, new Vector3(1.20f, 1.05f, 1.25f));
+            CreateHitPart("ArmR", PrimitiveType.Cube, new Vector3(0.34f, 1.12f, 0.16f), new Vector3(0.15f, 0.48f, 0.22f), darkMat, false, new Vector3(1.20f, 1.05f, 1.25f));
 
-            // Head pivot + Head hitbox (2x damage!)
+            // Head pivot + Head hitbox (2x damage, slightly more forgiving radius without clipping torso)
             _headPivot = new GameObject("HeadPivot").transform;
             _headPivot.SetParent(_bodyRoot, false);
-            _headPivot.localPosition = new Vector3(0f, 1.62f, 0f);
+            _headPivot.localPosition = new Vector3(0f, 1.65f, 0f);
 
             GameObject headObj = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             headObj.name = "HeadHitbox";
@@ -109,7 +109,7 @@ namespace IronSight.Player
             headObj.transform.localScale = new Vector3(0.36f, 0.38f, 0.38f);
             headObj.GetComponent<Renderer>().sharedMaterial = helmetMat;
             SphereCollider headCol = headObj.GetComponent<SphereCollider>();
-            headCol.radius = 0.56f; // Slightly generous crisp head hitbox (localScale 0.38 * 0.56 ~= 0.21m radius)
+            headCol.radius = 0.65f; // Slightly larger forgiving head hitbox (~0.24m radius)
             Hitbox headHitbox = headObj.AddComponent<Hitbox>();
             headHitbox.Configure(PlayerId, true);
             _hitboxes.Add(headHitbox);
@@ -135,7 +135,7 @@ namespace IronSight.Player
             BuildOverheadUi();
         }
 
-        private void CreateHitPart(string partName, PrimitiveType shape, Vector3 localPos, Vector3 scale, Material mat, bool isHead)
+        private void CreateHitPart(string partName, PrimitiveType shape, Vector3 localPos, Vector3 scale, Material mat, bool isHead, Vector3 colliderScale = default)
         {
             GameObject part = GameObject.CreatePrimitive(shape);
             part.name = partName;
@@ -145,6 +145,10 @@ namespace IronSight.Player
             part.GetComponent<Renderer>().sharedMaterial = mat;
 
             Collider col = part.GetComponent<Collider>();
+            if (col is BoxCollider box && colliderScale != default)
+            {
+                box.size = colliderScale;
+            }
             Hitbox hb = part.AddComponent<Hitbox>();
             hb.Configure(PlayerId, isHead);
 

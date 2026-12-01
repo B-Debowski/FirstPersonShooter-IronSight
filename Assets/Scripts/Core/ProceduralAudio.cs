@@ -64,11 +64,16 @@ namespace IronSight.Core
         private void BuildAllClips()
         {
             // Multi-layered gunshots: (duration, startFreq, endFreq, bodyPunch, crackGain, tailDecay, echoDelaySec)
-            _gunClips[WeaponId.Pistol] = BuildLayeredGunshot(0.32f, 540f, 120f, 0.85f, 0.95f, 16f, 0.055f, 101);
-            _gunClips[WeaponId.SMG] = BuildLayeredGunshot(0.22f, 720f, 165f, 0.68f, 0.85f, 22f, 0.042f, 202);
+            _gunClips[WeaponId.Pistol] = BuildLayeredGunshot(0.30f, 540f, 120f, 0.85f, 0.95f, 16f, 0.055f, 101);
+            _gunClips[WeaponId.HeavyPistol] = BuildLayeredGunshot(0.42f, 430f, 76f, 1.15f, 1.25f, 10.5f, 0.075f, 151);
+            _gunClips[WeaponId.SMG] = BuildLayeredGunshot(0.21f, 740f, 165f, 0.65f, 0.85f, 23f, 0.042f, 202);
+            _gunClips[WeaponId.BurstSMG] = BuildLayeredGunshot(0.18f, 620f, 195f, 0.48f, 0.62f, 26f, 0.036f, 252);
+            _gunClips[WeaponId.Shotgun] = BuildLayeredGunshot(0.56f, 300f, 52f, 1.28f, 1.18f, 7.2f, 0.088f, 404);
+            _gunClips[WeaponId.AutoShotgun] = BuildLayeredGunshot(0.46f, 330f, 58f, 1.12f, 1.05f, 9.2f, 0.076f, 454);
             _gunClips[WeaponId.AssaultRifle] = BuildLayeredGunshot(0.38f, 480f, 92f, 0.96f, 1.05f, 12.5f, 0.068f, 303);
-            _gunClips[WeaponId.Shotgun] = BuildLayeredGunshot(0.56f, 310f, 54f, 1.25f, 1.15f, 7.5f, 0.085f, 404);
-            _gunClips[WeaponId.Sniper] = BuildLayeredGunshot(0.72f, 640f, 62f, 1.20f, 1.35f, 5.8f, 0.110f, 505);
+            _gunClips[WeaponId.LMG] = BuildLayeredGunshot(0.36f, 410f, 78f, 1.04f, 1.08f, 11.5f, 0.064f, 353);
+            _gunClips[WeaponId.DMR] = BuildLayeredGunshot(0.48f, 560f, 80f, 1.10f, 1.22f, 9.0f, 0.082f, 488);
+            _gunClips[WeaponId.Sniper] = BuildLayeredGunshot(0.74f, 660f, 58f, 1.25f, 1.38f, 5.5f, 0.115f, 505);
 
             _hitBodyClip = BuildToneBurst(0.06f, 1050f, 680f, 0.55f, 42f);
             _hitHeadshotClip = BuildHeadshotDing();
@@ -271,15 +276,19 @@ namespace IronSight.Core
 
         private static AudioClip BuildReloadClick()
         {
-            float duration = 0.24f;
+            float duration = 0.56f;
             int count = Mathf.CeilToInt(SampleRate * duration);
             var data = new float[count];
             for (int i = 0; i < count; i++)
             {
                 float t = (float)i / SampleRate;
-                float c1 = (t < 0.055f) ? Mathf.Sin(2f * Mathf.PI * 640f * t) * Mathf.Exp(-t * 65f) : 0f;
-                float c2 = (t > 0.12f) ? Mathf.Sin(2f * Mathf.PI * 1020f * (t - 0.12f)) * Mathf.Exp(-(t - 0.12f) * 60f) : 0f;
-                data[i] = (c1 + c2) * 0.60f;
+                // 1. Mag out click
+                float c1 = (t < 0.06f) ? Mathf.Sin(2f * Mathf.PI * 520f * t) * Mathf.Exp(-t * 60f) : 0f;
+                // 2. Mag in thud
+                float c2 = (t > 0.24f && t < 0.34f) ? Mathf.Sin(2f * Mathf.PI * 360f * (t - 0.24f)) * Mathf.Exp(-(t - 0.24f) * 45f) : 0f;
+                // 3. Bolt rack crisp snap
+                float c3 = (t > 0.42f) ? Mathf.Sin(2f * Mathf.PI * 1080f * (t - 0.42f)) * Mathf.Exp(-(t - 0.42f) * 55f) : 0f;
+                data[i] = (c1 + c2 * 1.1f + c3) * 0.58f;
             }
             AudioClip clip = AudioClip.Create("SFX_Reload", count, 1, SampleRate, false);
             clip.SetData(data, 0);

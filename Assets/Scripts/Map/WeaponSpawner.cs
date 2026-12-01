@@ -95,6 +95,13 @@ namespace IronSight.Map
 
         private void Update()
         {
+            bool hiddenForGunGame = GameManager.Instance != null && GameManager.Instance.Mode == MatchMode.GunGame;
+            if (_spinRoot != null && _spinRoot.gameObject.activeSelf == hiddenForGunGame)
+                _spinRoot.gameObject.SetActive(!hiddenForGunGame);
+            if (_labelText != null && _labelText.gameObject.activeSelf == hiddenForGunGame)
+                _labelText.gameObject.SetActive(!hiddenForGunGame);
+            if (hiddenForGunGame) return;
+
             if (_spinRoot != null)
             {
                 _spinRoot.Rotate(Vector3.up, 72f * Time.deltaTime, Space.World);

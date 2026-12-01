@@ -52,6 +52,7 @@ namespace IronSight.Core
         };
 
         public MatchPhase Phase { get; private set; } = MatchPhase.Menu;
+        public MatchMode Mode { get; private set; } = MatchMode.Deathmatch;
         public int TargetKills { get; private set; } = 15;
         public bool IsMatchOver => Phase == MatchPhase.MatchOver;
         public string WinnerName { get; private set; } = "";
@@ -71,6 +72,7 @@ namespace IronSight.Core
         private Camera _mainCam;
         private Camera _menuOrbitCam;
         private uint _serverTick;
+        private uint _nextDropId = 1;
         private float _snapshotTimer;
         private float _poseRecordTimer;
         private int _configuredBotCount;
@@ -135,10 +137,13 @@ namespace IronSight.Core
             net.OnClientInputState += HandleHostClientInput;
             net.OnClientFireEvent += HandleHostClientFire;
             net.OnClientPickupRequest += HandleHostClientPickup;
+            net.OnClientDropPickupRequest += HandleHostClientDropPickup;
             net.OnWorldSnapshot += HandleClientWorldSnapshot;
             net.OnDamageFeedback += HandleNetworkDamageFeedback;
             net.OnKillEvent += HandleNetworkKillEvent;
             net.OnWeaponPickupGranted += HandleNetworkWeaponPickupGranted;
+            net.OnWeaponDropSpawn += HandleNetworkWeaponDropSpawn;
+            net.OnWeaponDropPickupGranted += HandleNetworkWeaponDropPickupGranted;
             net.OnMatchStateEvent += HandleNetworkMatchState;
         }
 
@@ -155,20 +160,26 @@ namespace IronSight.Core
             net.OnClientInputState -= HandleHostClientInput;
             net.OnClientFireEvent -= HandleHostClientFire;
             net.OnClientPickupRequest -= HandleHostClientPickup;
+            net.OnClientDropPickupRequest -= HandleHostClientDropPickup;
             net.OnWorldSnapshot -= HandleClientWorldSnapshot;
             net.OnDamageFeedback -= HandleNetworkDamageFeedback;
             net.OnKillEvent -= HandleNetworkKillEvent;
             net.OnWeaponPickupGranted -= HandleNetworkWeaponPickupGranted;
+            net.OnWeaponDropSpawn -= HandleNetworkWeaponDropSpawn;
+            net.OnWeaponDropPickupGranted -= HandleNetworkWeaponDropPickupGranted;
             net.OnMatchStateEvent -= HandleNetworkMatchState;
         }
 
         // --- Public Match Launch API (Called by UI) ---
 
-        public void StartSoloMatch(int botCount, int targetKills)
+        public void StartSoloMatch(int botCount, int targetKills, MatchMode mode = MatchMode.Deathmatch)
         {
             CleanupMatchEntities();
             ArenaMapBuilder.BuildArena();
-            TargetKills = Mathf.Clamp(targetKills, 5, 100);
+            Mode = mode;
+            TargetKills = mode == MatchMode.GunGame
+                ? WeaponDatabase.GunGameOrder.Length
+                : Mathf.Clamp(targetKills, 5, 100);
             _configuredBotCount = Mathf.Clamp(botCount, 1, 7);
 
             UdpNetworkManager.Instance.StartSolo();
@@ -180,9 +191,17 @@ namespace IronSight.Core
 
         public bool StartHostMatch(int port, int botCount, int targetKills, out string error)
         {
+            return StartHostMatch(port, botCount, targetKills, MatchMode.Deathmatch, out error);
+        }
+
+        public bool StartHostMatch(int port, int botCount, int targetKills, MatchMode mode, out string error)
+        {
             CleanupMatchEntities();
             ArenaMapBuilder.BuildArena();
-            TargetKills = Mathf.Clamp(targetKills, 5, 100);
+            Mode = mode;
+            TargetKills = mode == MatchMode.GunGame
+                ? WeaponDatabase.GunGameOrder.Length
+                : Mathf.Clamp(targetKills, 5, 100);
             _configuredBotCount = Mathf.Clamp(botCount, 0, 6);
             _lastPortUsed = port;
 
@@ -223,20 +242,21 @@ namespace IronSight.Core
         {
             if (UdpNetworkManager.Instance.Role == NetworkRole.Solo)
             {
-                StartSoloMatch(_configuredBotCount, TargetKills);
+                StartSoloMatch(_configuredBotCount, TargetKills, Mode);
             }
             else if (UdpNetworkManager.Instance.Role == NetworkRole.Host)
             {
                 KillFeed.Clear();
                 WinnerName = "";
+                ClearAllDrops();
                 foreach (PlayerAvatar av in _avatars.Values)
                 {
                     av.Kills = 0;
                     av.Deaths = 0;
                     RespawnAvatar(av);
                 }
-                LocalController?.ResetLoadout();
                 Phase = MatchPhase.Playing;
+                if (LocalController != null) LocalController.ControlsLocked = false;
                 SetCursorLocked(true);
                 UdpNetworkManager.Instance.BroadcastMatchState(false, 0, "");
             }
@@ -405,8 +425,8 @@ namespace IronSight.Core
                         {
                             if (hb.OwnerPlayerId == shooterId) continue; // Ignore self
 
-                            // Headshot strictly deals 2x BaseDamage!
-                            int dmg = WeaponDatabase.ComputeDamage(weapon, hb.IsHeadshot);
+                            // Headshot strictly deals 2x Body Damage at hit distance!
+                            int dmg = WeaponDatabase.ComputeDamage(weapon, hb.IsHeadshot, hit.distance);
                             tracerEnd = hit.point;
                             FirstPersonController.SpawnImpactSparks(hit.point, hit.normal, hb.IsHeadshot, true);
 
@@ -478,6 +498,7 @@ namespace IronSight.Core
 
         private void ProcessKillAuthoritative(PlayerAvatar killer, PlayerAvatar victim, WeaponId weapon, bool isHeadshot)
         {
+            WeaponId victimHeldWeapon = victim.CurrentWeapon;
             victim.SetDead(true);
             victim.Deaths++;
             victim.RespawnAtTime = Time.time + 3.0f;
@@ -486,6 +507,28 @@ namespace IronSight.Core
                 killer.Kills++;
 
             RecordKillFeed(killer.PlayerName, victim.PlayerName, weapon, isHeadshot);
+
+            // Spawn 5-second dropped weapon pickup in Deathmatch
+            if (Mode == MatchMode.Deathmatch)
+            {
+                uint dropId = _nextDropId++;
+                Vector3 dropPos = victim.transform.position;
+                DroppedWeaponPickup.Spawn(dropId, victimHeldWeapon, dropPos, DroppedWeaponPickup.DefaultLifetime);
+                if (UdpNetworkManager.Instance.Role == NetworkRole.Host)
+                {
+                    UdpNetworkManager.Instance.BroadcastWeaponDropSpawn(dropId, victimHeldWeapon, dropPos, DroppedWeaponPickup.DefaultLifetime);
+                }
+            }
+            else if (Mode == MatchMode.GunGame && killer != victim && killer.Kills < WeaponDatabase.GunGameOrder.Length)
+            {
+                WeaponId nextWep = GetGunGameWeaponForKills(killer.Kills);
+                killer.SetEquippedWeapon(nextWep);
+                if (LocalAvatar != null && killer.PlayerId == LocalAvatar.PlayerId && LocalController != null)
+                {
+                    LocalController.ForceEquipGunGameWeapon(nextWep);
+                    ProceduralAudio.Instance?.PlayPickup();
+                }
+            }
 
             if (LocalAvatar != null)
             {
@@ -524,8 +567,15 @@ namespace IronSight.Core
             }
         }
 
+        public static WeaponId GetGunGameWeaponForKills(int kills)
+        {
+            int idx = Mathf.Clamp(kills, 0, WeaponDatabase.GunGameOrder.Length - 1);
+            return WeaponDatabase.GunGameOrder[idx];
+        }
+
         public void ServerGrantSpawnerPickup(byte playerId, byte spawnerId)
         {
+            if (Mode == MatchMode.GunGame) return;
             WeaponSpawner spawner = WeaponSpawner.AllSpawners.Find(s => s.SpawnerId == spawnerId);
             if (spawner == null || !spawner.IsAvailable) return;
             if (!_avatars.TryGetValue(playerId, out PlayerAvatar av) || av == null || av.IsDead) return;
@@ -542,6 +592,29 @@ namespace IronSight.Core
             if (UdpNetworkManager.Instance.Role == NetworkRole.Host)
             {
                 UdpNetworkManager.Instance.BroadcastWeaponPickupGranted(playerId, spawnerId, spawner.Weapon);
+            }
+        }
+
+        public void ServerGrantDroppedWeaponPickup(byte playerId, uint dropId)
+        {
+            if (Mode == MatchMode.GunGame) return;
+            DroppedWeaponPickup drop = DroppedWeaponPickup.AllDrops.Find(d => d.DropId == dropId);
+            if (drop == null) return;
+            if (!_avatars.TryGetValue(playerId, out PlayerAvatar av) || av == null || av.IsDead) return;
+
+            WeaponId weapon = drop.Weapon;
+            Destroy(drop.gameObject);
+            av.SetEquippedWeapon(weapon);
+
+            if (LocalAvatar != null && LocalAvatar.PlayerId == playerId && LocalController != null)
+            {
+                LocalController.GrantPickedUpWeapon(weapon);
+                ProceduralAudio.Instance?.PlayPickup();
+            }
+
+            if (UdpNetworkManager.Instance.Role == NetworkRole.Host)
+            {
+                UdpNetworkManager.Instance.BroadcastWeaponDropPickupGranted(playerId, dropId, weapon);
             }
         }
 
@@ -586,9 +659,15 @@ namespace IronSight.Core
             ServerGrantSpawnerPickup(playerId, spawnerId);
         }
 
-        private void HandleClientConnectAccepted(byte localId, ushort targetKills, byte hostId, string hostName)
+        private void HandleHostClientDropPickup(byte playerId, uint dropId)
+        {
+            ServerGrantDroppedWeaponPickup(playerId, dropId);
+        }
+
+        private void HandleClientConnectAccepted(byte localId, ushort targetKills, MatchMode mode, byte hostId, string hostName)
         {
             TargetKills = targetKills;
+            Mode = mode;
             SpawnLocalPlayer(localId, GameSettings.PlayerName);
             SpawnRemoteAvatar(hostId, hostName, false);
             EnterPlayingPhase();
@@ -612,9 +691,10 @@ namespace IronSight.Core
             UIManager.Instance?.ShowConnectionStatus(reason, true);
         }
 
-        private void HandleClientWorldSnapshot(uint tick, ushort targetKills, List<PlayerNetState> players, List<SpawnerNetState> spawners)
+        private void HandleClientWorldSnapshot(uint tick, ushort targetKills, MatchMode mode, List<PlayerNetState> players, List<SpawnerNetState> spawners)
         {
             TargetKills = targetKills;
+            Mode = mode;
 
             var activeIds = new HashSet<byte>();
             foreach (PlayerNetState st in players)
@@ -631,7 +711,10 @@ namespace IronSight.Core
                     if (wasDead && !st.IsDead)
                     {
                         LocalAvatar.SetDead(false);
-                        LocalController?.ResetLoadout();
+                        if (Mode == MatchMode.GunGame)
+                            LocalController?.ForceEquipGunGameWeapon(GetGunGameWeaponForKills(st.Kills));
+                        else
+                            LocalController?.ResetLoadout();
                         LocalController?.TeleportTo(st.Position, st.Yaw);
                         LocalRespawnRemaining = 0f;
                     }
@@ -691,7 +774,16 @@ namespace IronSight.Core
 
             if (LocalAvatar != null)
             {
-                if (killerId == LocalAvatar.PlayerId) ProceduralAudio.Instance?.PlayKill();
+                if (killerId == LocalAvatar.PlayerId)
+                {
+                    ProceduralAudio.Instance?.PlayKill();
+                    if (Mode == MatchMode.GunGame && kKills < WeaponDatabase.GunGameOrder.Length)
+                    {
+                        WeaponId nextW = GetGunGameWeaponForKills(kKills);
+                        LocalController?.ForceEquipGunGameWeapon(nextW);
+                        ProceduralAudio.Instance?.PlayPickup();
+                    }
+                }
                 if (victimId == LocalAvatar.PlayerId)
                 {
                     ProceduralAudio.Instance?.PlayDeath();
@@ -719,6 +811,28 @@ namespace IronSight.Core
             }
         }
 
+        private void HandleNetworkWeaponDropSpawn(uint dropId, WeaponId weapon, Vector3 pos, float lifetime)
+        {
+            if (DroppedWeaponPickup.AllDrops.Exists(d => d.DropId == dropId)) return;
+            DroppedWeaponPickup.Spawn(dropId, weapon, pos, lifetime);
+        }
+
+        private void HandleNetworkWeaponDropPickupGranted(byte playerId, uint dropId, WeaponId weapon)
+        {
+            DroppedWeaponPickup drop = DroppedWeaponPickup.AllDrops.Find(d => d.DropId == dropId);
+            if (drop != null) Destroy(drop.gameObject);
+
+            if (LocalAvatar != null && playerId == LocalAvatar.PlayerId && LocalController != null)
+            {
+                LocalController.GrantPickedUpWeapon(weapon);
+                ProceduralAudio.Instance?.PlayPickup();
+            }
+            else if (_avatars.TryGetValue(playerId, out PlayerAvatar av) && av != null)
+            {
+                av.SetEquippedWeapon(weapon);
+            }
+        }
+
         private void HandleNetworkMatchState(bool over, byte winnerId, string winnerName)
         {
             if (over)
@@ -732,7 +846,11 @@ namespace IronSight.Core
             {
                 KillFeed.Clear();
                 WinnerName = "";
-                LocalController?.ResetLoadout();
+                ClearAllDrops();
+                if (Mode == MatchMode.GunGame)
+                    LocalController?.ForceEquipGunGameWeapon(GetGunGameWeaponForKills(0));
+                else
+                    LocalController?.ResetLoadout();
                 Phase = MatchPhase.Playing;
                 if (LocalController != null) LocalController.ControlsLocked = false;
                 SetCursorLocked(true);
@@ -818,7 +936,7 @@ namespace IronSight.Core
                 });
             }
 
-            UdpNetworkManager.Instance.BroadcastWorldSnapshot(++_serverTick, (ushort)TargetKills, _snapshotPlayersBuffer, _snapshotSpawnersBuffer);
+            UdpNetworkManager.Instance.BroadcastWorldSnapshot(++_serverTick, (ushort)TargetKills, Mode, _snapshotPlayersBuffer, _snapshotSpawnersBuffer);
         }
 
         // --- Entity Spawning & Cleanup ---
@@ -865,13 +983,17 @@ namespace IronSight.Core
         {
             if (av == null) return;
             SpawnPointData sp = ChooseSafeSpawnPoint(av.PlayerId);
+            WeaponId spawnWeapon = Mode == MatchMode.GunGame ? GetGunGameWeaponForKills(av.Kills) : WeaponId.Pistol;
             av.SetHealth(100);
             av.SetDead(false);
-            av.SetEquippedWeapon(WeaponId.Pistol);
+            av.SetEquippedWeapon(spawnWeapon);
 
             if (LocalAvatar != null && av.PlayerId == LocalAvatar.PlayerId && LocalController != null)
             {
-                LocalController.ResetLoadout();
+                if (Mode == MatchMode.GunGame)
+                    LocalController.ForceEquipGunGameWeapon(spawnWeapon);
+                else
+                    LocalController.ResetLoadout();
                 LocalController.TeleportTo(sp.Position, sp.Yaw);
             }
             else if (_bots.TryGetValue(av.PlayerId, out BotController bot) && bot != null)
@@ -917,6 +1039,7 @@ namespace IronSight.Core
             {
                 _mainCam.transform.SetParent(null, false);
             }
+            ClearAllDrops();
             foreach (PlayerAvatar av in _avatars.Values)
             {
                 if (av != null) Destroy(av.gameObject);
@@ -926,6 +1049,16 @@ namespace IronSight.Core
             LocalAvatar = null;
             LocalController = null;
             KillFeed.Clear();
+        }
+
+        private static void ClearAllDrops()
+        {
+            for (int i = DroppedWeaponPickup.AllDrops.Count - 1; i >= 0; i--)
+            {
+                DroppedWeaponPickup d = DroppedWeaponPickup.AllDrops[i];
+                if (d != null) Destroy(d.gameObject);
+            }
+            DroppedWeaponPickup.AllDrops.Clear();
         }
 
         private void PositionCameraForMenu()

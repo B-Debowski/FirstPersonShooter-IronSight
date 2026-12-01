@@ -52,12 +52,16 @@ namespace IronSight.UI
         private Text _menuStatusText;
         private Text _soloBotsLabel;
         private Text _soloKillsLabel;
+        private Text _soloModeBtnText;
         private Text _hostBotsLabel;
         private Text _hostKillsLabel;
+        private Text _hostModeBtnText;
         private int _soloBots = 4;
         private int _soloKills = 15;
+        private MatchMode _soloMode = MatchMode.Deathmatch;
         private int _hostBots = 0;
         private int _hostKills = 15;
+        private MatchMode _hostMode = MatchMode.Deathmatch;
 
         // Settings controls
         private Slider _sensSlider;
@@ -269,35 +273,57 @@ namespace IronSight.UI
         {
             _soloTabBody = CreatePanel(parent, "SoloTab", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, Color.clear);
 
-            CreateText(_soloTabBody.transform, "Desc", "Practice offline against AI bots. Great for testing all 5 guns & 2x headshots.", 18, FontStyle.Normal, Color.white,
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -60f), new Vector2(-24f, -18f), TextAnchor.MiddleLeft);
+            CreateText(_soloTabBody.transform, "Desc", "Practice offline vs AI bots in Deathmatch (10 guns + 5s drops) or Gun Game (10-gun ladder).", 17, FontStyle.Normal, Color.white,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -55f), new Vector2(-24f, -14f), TextAnchor.MiddleLeft);
 
-            _soloBotsLabel = CreateText(_soloTabBody.transform, "BotsLbl", "AI BOTS: 4", 20, FontStyle.Bold, AccentCyan,
-                new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(24f, -120f), new Vector2(-10f, -80f), TextAnchor.MiddleLeft);
+            CreateText(_soloTabBody.transform, "ModeLbl", "GAME MODE:", 19, FontStyle.Bold, Color.white,
+                new Vector2(0f, 1f), new Vector2(0.42f, 1f), new Vector2(24f, -104f), new Vector2(0f, -66f), TextAnchor.MiddleLeft);
+            Button soloModeBtn = CreateButton(_soloTabBody.transform, "SoloModeBtn", "DEATHMATCH", new Color(0.24f, 0.34f, 0.46f),
+                new Vector2(0.45f, 1f), new Vector2(0.84f, 1f), new Vector2(0f, -104f), new Vector2(0f, -66f),
+                () =>
+                {
+                    _soloMode = _soloMode == MatchMode.Deathmatch ? MatchMode.GunGame : MatchMode.Deathmatch;
+                    _soloModeBtnText.text = _soloMode == MatchMode.GunGame ? "GUN GAME (10 GUNS)" : "DEATHMATCH";
+                    _soloKillsLabel.text = _soloMode == MatchMode.GunGame ? "GUN GAME: 10 GUNS" : "TARGET KILLS: " + _soloKills;
+                });
+            _soloModeBtnText = soloModeBtn.GetComponentInChildren<Text>();
+
+            _soloBotsLabel = CreateText(_soloTabBody.transform, "BotsLbl", "AI BOTS: 4", 19, FontStyle.Bold, AccentCyan,
+                new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(24f, -158f), new Vector2(-10f, -118f), TextAnchor.MiddleLeft);
             CreateButton(_soloTabBody.transform, "BotsDec", "-", new Color(0.25f, 0.3f, 0.38f),
-                new Vector2(0.5f, 1f), new Vector2(0.65f, 1f), new Vector2(10f, -120f), new Vector2(-4f, -80f),
+                new Vector2(0.5f, 1f), new Vector2(0.65f, 1f), new Vector2(10f, -158f), new Vector2(-4f, -118f),
                 () => { _soloBots = Mathf.Max(1, _soloBots - 1); _soloBotsLabel.text = "AI BOTS: " + _soloBots; });
             CreateButton(_soloTabBody.transform, "BotsInc", "+", new Color(0.25f, 0.3f, 0.38f),
-                new Vector2(0.65f, 1f), new Vector2(0.80f, 1f), new Vector2(4f, -120f), new Vector2(-10f, -80f),
+                new Vector2(0.65f, 1f), new Vector2(0.80f, 1f), new Vector2(4f, -158f), new Vector2(-10f, -118f),
                 () => { _soloBots = Mathf.Min(7, _soloBots + 1); _soloBotsLabel.text = "AI BOTS: " + _soloBots; });
 
-            _soloKillsLabel = CreateText(_soloTabBody.transform, "KillsLbl", "TARGET KILLS: 15", 20, FontStyle.Bold, AccentAmber,
-                new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(24f, -180f), new Vector2(-10f, -140f), TextAnchor.MiddleLeft);
+            _soloKillsLabel = CreateText(_soloTabBody.transform, "KillsLbl", "TARGET KILLS: 15", 19, FontStyle.Bold, AccentAmber,
+                new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(24f, -212f), new Vector2(-10f, -172f), TextAnchor.MiddleLeft);
             CreateButton(_soloTabBody.transform, "KillsDec", "-", new Color(0.25f, 0.3f, 0.38f),
-                new Vector2(0.5f, 1f), new Vector2(0.65f, 1f), new Vector2(10f, -180f), new Vector2(-4f, -140f),
-                () => { _soloKills = Mathf.Max(5, _soloKills - 5); _soloKillsLabel.text = "TARGET KILLS: " + _soloKills; });
+                new Vector2(0.5f, 1f), new Vector2(0.65f, 1f), new Vector2(10f, -212f), new Vector2(-4f, -172f),
+                () =>
+                {
+                    if (_soloMode == MatchMode.GunGame) return;
+                    _soloKills = Mathf.Max(5, _soloKills - 5);
+                    _soloKillsLabel.text = "TARGET KILLS: " + _soloKills;
+                });
             CreateButton(_soloTabBody.transform, "KillsInc", "+", new Color(0.25f, 0.3f, 0.38f),
-                new Vector2(0.65f, 1f), new Vector2(0.80f, 1f), new Vector2(4f, -180f), new Vector2(-10f, -140f),
-                () => { _soloKills = Mathf.Min(50, _soloKills + 5); _soloKillsLabel.text = "TARGET KILLS: " + _soloKills; });
+                new Vector2(0.65f, 1f), new Vector2(0.80f, 1f), new Vector2(4f, -212f), new Vector2(-10f, -172f),
+                () =>
+                {
+                    if (_soloMode == MatchMode.GunGame) return;
+                    _soloKills = Mathf.Min(50, _soloKills + 5);
+                    _soloKillsLabel.text = "TARGET KILLS: " + _soloKills;
+                });
 
             CreateButton(_soloTabBody.transform, "StartSolo", "DEPLOY SOLO MATCH", AccentGreen,
-                new Vector2(0.2f, 0f), new Vector2(0.8f, 0f), new Vector2(0f, 28f), new Vector2(0f, 88f),
+                new Vector2(0.2f, 0f), new Vector2(0.8f, 0f), new Vector2(0f, 24f), new Vector2(0f, 82f),
                 () =>
                 {
                     ProceduralAudio.Instance?.PlayUiClick();
                     GameSettings.PlayerName = GameSettings.SanitizeName(_playerNameInput.text);
                     GameSettings.SaveAndApply();
-                    GameManager.Instance.StartSoloMatch(_soloBots, _soloKills);
+                    GameManager.Instance.StartSoloMatch(_soloBots, _soloKills, _soloMode);
                 });
         }
 
@@ -307,35 +333,57 @@ namespace IronSight.UI
 
             string lan = NatHelper.GetLocalLanIp();
             CreateText(_hostTabBody.transform, "HostDesc",
-                $"Host a UDP server (LAN IP: {lan}). UPnP & STUN run automatically when started.\nFor internet play without router access, use Pause Menu -> NAT Hole Punch or Radmin/ZeroTier.",
-                16, FontStyle.Normal, new Color(0.85f, 0.9f, 0.95f),
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -72f), new Vector2(-24f, -14f), TextAnchor.MiddleLeft);
+                $"Host a UDP server (LAN IP: {lan}). UPnP & STUN run automatically. Use Pause -> Punch NAT if needed.",
+                15, FontStyle.Normal, new Color(0.85f, 0.9f, 0.95f),
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -48f), new Vector2(-24f, -10f), TextAnchor.MiddleLeft);
 
-            CreateText(_hostTabBody.transform, "PortLbl", "UDP PORT:", 19, FontStyle.Bold, Color.white,
-                new Vector2(0f, 1f), new Vector2(0.35f, 1f), new Vector2(24f, -125f), new Vector2(0f, -85f), TextAnchor.MiddleLeft);
+            CreateText(_hostTabBody.transform, "HModeLbl", "GAME MODE:", 18, FontStyle.Bold, Color.white,
+                new Vector2(0f, 1f), new Vector2(0.35f, 1f), new Vector2(24f, -92f), new Vector2(0f, -56f), TextAnchor.MiddleLeft);
+            Button hostModeBtn = CreateButton(_hostTabBody.transform, "HostModeBtn", "DEATHMATCH", new Color(0.24f, 0.34f, 0.46f),
+                new Vector2(0.35f, 1f), new Vector2(0.80f, 1f), new Vector2(0f, -92f), new Vector2(-10f, -56f),
+                () =>
+                {
+                    _hostMode = _hostMode == MatchMode.Deathmatch ? MatchMode.GunGame : MatchMode.Deathmatch;
+                    _hostModeBtnText.text = _hostMode == MatchMode.GunGame ? "GUN GAME (10 GUNS)" : "DEATHMATCH";
+                    _hostKillsLabel.text = _hostMode == MatchMode.GunGame ? "GUN GAME: 10 GUNS" : "TARGET KILLS: " + _hostKills;
+                });
+            _hostModeBtnText = hostModeBtn.GetComponentInChildren<Text>();
+
+            CreateText(_hostTabBody.transform, "PortLbl", "UDP PORT:", 18, FontStyle.Bold, Color.white,
+                new Vector2(0f, 1f), new Vector2(0.35f, 1f), new Vector2(24f, -138f), new Vector2(0f, -102f), TextAnchor.MiddleLeft);
             _hostPortInput = CreateInputField(_hostTabBody.transform, "HostPort", GameSettings.LastPort.ToString(),
-                new Vector2(0.35f, 1f), new Vector2(0.65f, 1f), new Vector2(0f, -125f), new Vector2(-10f, -85f));
+                new Vector2(0.35f, 1f), new Vector2(0.65f, 1f), new Vector2(0f, -138f), new Vector2(-10f, -102f));
 
-            _hostBotsLabel = CreateText(_hostTabBody.transform, "HBotsLbl", "FILL BOTS: 0", 19, FontStyle.Bold, AccentCyan,
-                new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(24f, -180f), new Vector2(-10f, -140f), TextAnchor.MiddleLeft);
+            _hostBotsLabel = CreateText(_hostTabBody.transform, "HBotsLbl", "FILL BOTS: 0", 18, FontStyle.Bold, AccentCyan,
+                new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(24f, -186f), new Vector2(-10f, -150f), TextAnchor.MiddleLeft);
             CreateButton(_hostTabBody.transform, "HBotsDec", "-", new Color(0.25f, 0.3f, 0.38f),
-                new Vector2(0.5f, 1f), new Vector2(0.65f, 1f), new Vector2(10f, -180f), new Vector2(-4f, -140f),
+                new Vector2(0.5f, 1f), new Vector2(0.65f, 1f), new Vector2(10f, -186f), new Vector2(-4f, -150f),
                 () => { _hostBots = Mathf.Max(0, _hostBots - 1); _hostBotsLabel.text = "FILL BOTS: " + _hostBots; });
             CreateButton(_hostTabBody.transform, "HBotsInc", "+", new Color(0.25f, 0.3f, 0.38f),
-                new Vector2(0.65f, 1f), new Vector2(0.80f, 1f), new Vector2(4f, -180f), new Vector2(-10f, -140f),
+                new Vector2(0.65f, 1f), new Vector2(0.80f, 1f), new Vector2(4f, -186f), new Vector2(-10f, -150f),
                 () => { _hostBots = Mathf.Min(6, _hostBots + 1); _hostBotsLabel.text = "FILL BOTS: " + _hostBots; });
 
-            _hostKillsLabel = CreateText(_hostTabBody.transform, "HKillsLbl", "TARGET KILLS: 15", 19, FontStyle.Bold, AccentAmber,
-                new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(24f, -235f), new Vector2(-10f, -195f), TextAnchor.MiddleLeft);
+            _hostKillsLabel = CreateText(_hostTabBody.transform, "HKillsLbl", "TARGET KILLS: 15", 18, FontStyle.Bold, AccentAmber,
+                new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(24f, -234f), new Vector2(-10f, -198f), TextAnchor.MiddleLeft);
             CreateButton(_hostTabBody.transform, "HKillsDec", "-", new Color(0.25f, 0.3f, 0.38f),
-                new Vector2(0.5f, 1f), new Vector2(0.65f, 1f), new Vector2(10f, -235f), new Vector2(-4f, -195f),
-                () => { _hostKills = Mathf.Max(5, _hostKills - 5); _hostKillsLabel.text = "TARGET KILLS: " + _hostKills; });
+                new Vector2(0.5f, 1f), new Vector2(0.65f, 1f), new Vector2(10f, -234f), new Vector2(-4f, -198f),
+                () =>
+                {
+                    if (_hostMode == MatchMode.GunGame) return;
+                    _hostKills = Mathf.Max(5, _hostKills - 5);
+                    _hostKillsLabel.text = "TARGET KILLS: " + _hostKills;
+                });
             CreateButton(_hostTabBody.transform, "HKillsInc", "+", new Color(0.25f, 0.3f, 0.38f),
-                new Vector2(0.65f, 1f), new Vector2(0.80f, 1f), new Vector2(4f, -235f), new Vector2(-10f, -195f),
-                () => { _hostKills = Mathf.Min(50, _hostKills + 5); _hostKillsLabel.text = "TARGET KILLS: " + _hostKills; });
+                new Vector2(0.65f, 1f), new Vector2(0.80f, 1f), new Vector2(4f, -234f), new Vector2(-10f, -198f),
+                () =>
+                {
+                    if (_hostMode == MatchMode.GunGame) return;
+                    _hostKills = Mathf.Min(50, _hostKills + 5);
+                    _hostKillsLabel.text = "TARGET KILLS: " + _hostKills;
+                });
 
             CreateButton(_hostTabBody.transform, "StartHost", "START UDP HOST SERVER", AccentAmber,
-                new Vector2(0.2f, 0f), new Vector2(0.8f, 0f), new Vector2(0f, 24f), new Vector2(0f, 84f),
+                new Vector2(0.2f, 0f), new Vector2(0.8f, 0f), new Vector2(0f, 20f), new Vector2(0f, 76f),
                 OnStartHostClicked);
         }
 
@@ -383,7 +431,7 @@ namespace IronSight.UI
                 return;
             }
 
-            if (!GameManager.Instance.StartHostMatch(port, _hostBots, _hostKills, out string err))
+            if (!GameManager.Instance.StartHostMatch(port, _hostBots, _hostKills, _hostMode, out string err))
             {
                 ShowConnectionStatus(err, true);
             }
@@ -529,26 +577,28 @@ namespace IronSight.UI
             _guidePanel = CreatePanel(_canvas.transform, "GuideModal", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, new Color(0f, 0f, 0f, 0.78f));
             GameObject card = CreatePanel(_guidePanel.transform, "GuideCard",
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(-430f, -320f), new Vector2(430f, 320f), CardBg);
+                new Vector2(-455f, -355f), new Vector2(455f, 355f), CardBg);
 
-            CreateText(card.transform, "Title", "CONTROLS & ARSENAL GUIDE", 30, FontStyle.Bold, AccentAmber,
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(28f, -65f), new Vector2(-28f, -18f), TextAnchor.MiddleLeft);
+            CreateText(card.transform, "Title", "CONTROLS & 10-WEAPON ARSENAL", 28, FontStyle.Bold, AccentAmber,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(28f, -60f), new Vector2(-28f, -16f), TextAnchor.MiddleLeft);
 
             string body =
-                "CONTROLS:\n" +
-                "  WASD: Move    |    Shift: Sprint    |    Space: Jump    |    C / Ctrl: Crouch\n" +
-                "  Left Click: Fire    |    Right Click: Aim / Sniper Scope    |    R: Reload\n" +
-                "  1 / 2 / Mouse Wheel: Switch Primary & Sidearm    |    E: Refill/Swap at Pad\n" +
-                "  TAB: Hold for Scoreboard    |    ESC: Pause & Network / NAT Info\n\n" +
-                "ARSENAL (HEADSHOTS ALWAYS DEAL 2x DAMAGE!):\n" +
-                "  - Sidearm P9 (Starting Pistol): 20 Body / 40 Head  |  West & East River Bridges\n" +
-                "  - Kestrel SMG (Holo Sight): 14 Body / 28 Head      |  West Catwalk & East Yard\n" +
-                "  - VX-47 Carbine (Red-Dot): 22 Body / 44 Head       |  Main Bridge & North Courtyard\n" +
-                "  - Breacher-12 (Ghost-Ring): 13x8 Body / 26x8 Head  |  South Warehouse\n" +
-                "  - Longshot Mk.II (Scope): 65 Body / 130 Head       |  North Sniper Tower";
+                "CONTROLS: WASD Move | Shift Sprint | Space Jump | C/Ctrl Crouch | LMB Fire | RMB Aim/Scope | R Reload | 1/2/Wheel Swap | E Pickup | TAB Board | ESC Pause\n" +
+                "MODES: DEATHMATCH (map pads + 5s dropped gun pickup on kill)  |  GUN GAME (advance through all 10 guns — 1 kill per weapon!)\n\n" +
+                "ARSENAL (HEADSHOTS = 2x DAMAGE | REALISTIC RANGE FALLOFF):\n" +
+                "  1. Sidearm P9      | 20 Body / 40 Head   | Range 65m  (SW Courtyard)\n" +
+                "  2. Deagle .50      | 38 Body / 76 Head   | Range 80m  (West Wood Bridge)\n" +
+                "  3. Kestrel SMG     | 14 Body / 28 Head   | Range 52m  (West Catwalk & East Yard)\n" +
+                "  4. Vector-9 PDW    | 17 Body / 34 Head   | Range 58m  (NW Forest Flank)\n" +
+                "  5. Breacher-12     | 15x9 / 30x9 Head    | Close 18m  (South Warehouse)\n" +
+                "  6. Sweeper-12 Auto | 11x8 / 22x8 Head    | Close 18m  (SE Bunker Flank)\n" +
+                "  7. VX-47 Carbine   | 24 Body / 48 Head   | Range 115m (Main Bridge & NE Yard)\n" +
+                "  8. Titan LMG       | 21 Body / 42 Head   | Range 105m (North Mid Courtyard)\n" +
+                "  9. Valkyrie DMR    | 42 Body / 84 Head   | Range 140m (East Steel Bridge)\n" +
+                " 10. Longshot Mk.II  | 68 Body / 136 Head! | MAX 260m   (North Sniper Tower - 1-Tap Headshot!)";
 
-            CreateText(card.transform, "GuideBody", body, 18, FontStyle.Normal, Color.white,
-                new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(28f, 90f), new Vector2(-28f, -75f), TextAnchor.UpperLeft);
+            CreateText(card.transform, "GuideBody", body, 16, FontStyle.Normal, Color.white,
+                new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(26f, 82f), new Vector2(-26f, -66f), TextAnchor.UpperLeft);
 
             CreateButton(card.transform, "CloseGuide", "CLOSE", AccentCyan,
                 new Vector2(0.3f, 0f), new Vector2(0.7f, 0f), new Vector2(0f, 24f), new Vector2(0f, 74f),
@@ -906,15 +956,19 @@ namespace IronSight.UI
                         leaderName = av.PlayerName;
                     }
                 }
-                _killCounterText.text = $"KILLS: {local.Kills} / {GameManager.Instance.TargetKills}   |   DEATHS: {local.Deaths}";
+                bool isGunGame = GameManager.Instance.Mode == MatchMode.GunGame;
+                _killCounterText.text = isGunGame
+                    ? $"GUN GAME: {local.Kills + 1} / {GameManager.Instance.TargetKills}   |   DEATHS: {local.Deaths}"
+                    : $"KILLS: {local.Kills} / {GameManager.Instance.TargetKills}   |   DEATHS: {local.Deaths}";
 
                 UdpNetworkManager net = UdpNetworkManager.Instance;
+                string modeTag = isGunGame ? "GUN GAME" : "DM";
                 if (net.Role == NetworkRole.Host)
-                    _netBadgeText.text = $"UDP HOST :{net.BoundPort}  |  LEADER: {leaderName} ({leaderKills})  |  [TAB] BOARD";
+                    _netBadgeText.text = $"[{modeTag}] HOST :{net.BoundPort}  |  LEADER: {leaderName} ({leaderKills})  |  [TAB] BOARD";
                 else if (net.Role == NetworkRole.Client)
-                    _netBadgeText.text = $"UDP PING: {net.CurrentPingMs} ms  |  LEADER: {leaderName} ({leaderKills})  |  [TAB] BOARD";
+                    _netBadgeText.text = $"[{modeTag}] PING: {net.CurrentPingMs} ms  |  LEADER: {leaderName} ({leaderKills})  |  [TAB] BOARD";
                 else
-                    _netBadgeText.text = $"SOLO  |  LEADER: {leaderName} ({leaderKills})  |  [TAB] BOARD  |  [ESC] PAUSE";
+                    _netBadgeText.text = $"[{modeTag}] SOLO  |  LEADER: {leaderName} ({leaderKills})  |  [TAB] BOARD  |  [ESC] PAUSE";
 
                 // Health & stance
                 _hpText.text = $"HP  {local.Health}";
@@ -962,9 +1016,20 @@ namespace IronSight.UI
             {
                 WeaponSpec spec = ctrl.CurrentSpec;
                 _weaponNameText.text = spec.DisplayName.ToUpperInvariant();
-                string p1 = ctrl.PrimarySlotState != null ? WeaponDatabase.Get(ctrl.PrimarySlotState.Id).ShortTag : "---";
-                string p2 = ctrl.SecondarySlotState != null ? WeaponDatabase.Get(ctrl.SecondarySlotState.Id).ShortTag : "PISTOL";
-                _slotsText.text = $"[1] {p1}   [2] {p2}";
+                if (GameManager.Instance.Mode == MatchMode.GunGame)
+                {
+                    int tier = local.Kills + 1;
+                    string nextTag = tier < WeaponDatabase.GunGameOrder.Length
+                        ? WeaponDatabase.Get(WeaponDatabase.GunGameOrder[tier]).ShortTag
+                        : "VICTORY!";
+                    _slotsText.text = $"TIER {tier}/10  |  NEXT: {nextTag}";
+                }
+                else
+                {
+                    string p1 = ctrl.PrimarySlotState != null ? WeaponDatabase.Get(ctrl.PrimarySlotState.Id).ShortTag : "---";
+                    string p2 = ctrl.SecondarySlotState != null ? WeaponDatabase.Get(ctrl.SecondarySlotState.Id).ShortTag : "PISTOL";
+                    _slotsText.text = $"[1] {p1}   [2] {p2}";
+                }
 
                 var active = ctrl.ActiveSlotState;
                 _ammoText.text = active != null ? $"{active.Mag} / {active.Reserve}" : "0 / 0";
@@ -997,18 +1062,35 @@ namespace IronSight.UI
                     }
                 }
 
-                // Nearby spawner prompt
+                // Nearby spawner or 5-second dropped weapon prompt
                 string prompt = "";
-                foreach (WeaponSpawner ws in WeaponSpawner.AllSpawners)
+                if (GameManager.Instance.Mode == MatchMode.Deathmatch)
                 {
-                    if (!ws.IsAvailable) continue;
-                    if (Vector3.Distance(local.transform.position, ws.transform.position) <= 2.6f)
+                    foreach (DroppedWeaponPickup drop in DroppedWeaponPickup.AllDrops)
                     {
-                        WeaponSpec wsSpec = WeaponDatabase.Get(ws.Weapon);
-                        prompt = ctrl.HasWeaponEquippedOrSlotted(ws.Weapon)
-                            ? $"[E] Refill {wsSpec.DisplayName} Ammo"
-                            : $"Walk over / [E] Pick up {wsSpec.DisplayName} (Headshot: {wsSpec.HeadshotDamage} dmg)";
-                        break;
+                        if (drop == null) continue;
+                        if (Vector3.Distance(local.transform.position, drop.transform.position) <= 2.4f)
+                        {
+                            WeaponSpec dSpec = WeaponDatabase.Get(drop.Weapon);
+                            prompt = $"Walk over / [E] Take {dSpec.DisplayName} ({drop.TimeRemaining:0.0}s)";
+                            break;
+                        }
+                    }
+
+                    if (string.IsNullOrEmpty(prompt))
+                    {
+                        foreach (WeaponSpawner ws in WeaponSpawner.AllSpawners)
+                        {
+                            if (!ws.IsAvailable) continue;
+                            if (Vector3.Distance(local.transform.position, ws.transform.position) <= 2.6f)
+                            {
+                                WeaponSpec wsSpec = WeaponDatabase.Get(ws.Weapon);
+                                prompt = ctrl.HasWeaponEquippedOrSlotted(ws.Weapon)
+                                    ? $"[E] Refill {wsSpec.DisplayName} Ammo"
+                                    : $"Walk over / [E] Pick up {wsSpec.DisplayName} (Headshot: {wsSpec.HeadshotDamage} dmg)";
+                                break;
+                            }
+                        }
                     }
                 }
                 _pickupPromptText.text = prompt;

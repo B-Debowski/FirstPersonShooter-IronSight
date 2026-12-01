@@ -1,15 +1,16 @@
 using System.Collections.Generic;
 using IronSight.Core;
 using IronSight.Map;
+using IronSight.Networking;
 using IronSight.Weapons;
 using UnityEngine;
 
 namespace IronSight.Player
 {
     /// <summary>
-    /// AI opponent bot for Solo Practice and optional Host fill.
-    /// Patrols arena waypoints and weapon spawners, picks up weapons, strafes in combat,
-    /// and fires through the exact same ServerProcessShot & Hitbox (2x Headshot) pipeline.
+    /// Balanced AI bot for Solo and optional Host fill.
+    /// Moves smoothly along arena waypoints without erratic spinning, respects weapon range,
+    /// fires realistic bursts with reaction time, and avoids excessive headshot spam.
     /// </summary>
     [RequireComponent(typeof(CharacterController))]
     public sealed class BotController : MonoBehaviour
@@ -19,11 +20,15 @@ namespace IronSight.Player
         private Vector3 _moveTarget;
         private float _repathTime;
         private float _nextFireTime;
+        private float _burstPauseUntil;
+        private int _burstShotsLeft;
         private float _strafeSign = 1f;
         private float _strafeFlipTime;
         private float _verticalVel;
         private int _magRemaining = 12;
         private float _reloadUntil;
+        private byte _lastTargetId;
+        private float _targetAcquiredAt;
 
         public void Initialize(PlayerAvatar avatar)
         {
@@ -32,7 +37,7 @@ namespace IronSight.Player
             _cc.radius = 0.36f;
             _cc.height = 1.80f;
             _cc.center = new Vector3(0f, 0.90f, 0f);
-            _cc.stepOffset = 0.42f;
+            _cc.stepOffset = 0.45f;
             PickNewWaypoint();
         }
 
@@ -42,6 +47,9 @@ namespace IronSight.Player
             transform.position = pos;
             transform.rotation = Quaternion.Euler(0f, yaw, 0f);
             _verticalVel = 0f;
+            _lastTargetId = 0;
+            _burstShotsLeft = 0;
+            _magRemaining = WeaponDatabase.Get(_avatar != null ? _avatar.CurrentWeapon : WeaponId.Pistol).MagazineSize;
             if (_cc != null) _cc.enabled = true;
             _avatar?.SetPoseImmediate(pos, yaw, 0f, false);
             PickNewWaypoint();
@@ -52,14 +60,21 @@ namespace IronSight.Player
             if (_avatar == null || _avatar.IsDead || GameManager.Instance == null || GameManager.Instance.IsMatchOver)
                 return;
 
-            PlayerAvatar target = FindVisibleTarget(out Vector3 aimPoint);
+            PlayerAvatar target = FindVisibleTarget(out Vector3 aimPoint, out float distToTarget);
 
             if (target != null)
             {
-                HandleCombat(target, aimPoint);
+                if (target.PlayerId != _lastTargetId)
+                {
+                    _lastTargetId = target.PlayerId;
+                    _targetAcquiredAt = Time.time;
+                    _burstShotsLeft = 0;
+                }
+                HandleCombat(target, aimPoint, distToTarget);
             }
             else
             {
+                _lastTargetId = 0;
                 HandleRoam();
             }
 
@@ -68,41 +83,45 @@ namespace IronSight.Player
 
         private void HandleRoam()
         {
-            if (Time.time >= _repathTime || Vector3.Distance(transform.position, _moveTarget) < 1.6f)
+            if (Time.time >= _repathTime || Vector3.Distance(transform.position, _moveTarget) < 2.2f)
             {
                 PickNewWaypoint();
             }
 
-            MoveToward(_moveTarget, 5.2f);
+            MoveToward(_moveTarget, 4.7f);
         }
 
-        private void HandleCombat(PlayerAvatar target, Vector3 aimPoint)
+        private void HandleCombat(PlayerAvatar target, Vector3 aimPoint, float dist)
         {
             Vector3 toTarget = aimPoint - transform.position;
             Vector3 flatTo = new Vector3(toTarget.x, 0f, toTarget.z);
-            if (flatTo.sqrMagnitude > 0.01f)
+            if (flatTo.sqrMagnitude > 0.04f)
             {
                 Quaternion desired = Quaternion.LookRotation(flatTo);
-                transform.rotation = Quaternion.Slerp(transform.rotation, desired, 9f * Time.deltaTime);
+                transform.rotation = Quaternion.Slerp(transform.rotation, desired, 5.2f * Time.deltaTime);
             }
 
             if (Time.time >= _strafeFlipTime)
             {
                 _strafeSign = Random.value > 0.5f ? 1f : -1f;
-                _strafeFlipTime = Time.time + Random.Range(0.7f, 1.6f);
+                _strafeFlipTime = Time.time + Random.Range(2.0f, 3.6f);
             }
 
-            float dist = flatTo.magnitude;
-            Vector3 moveDir = transform.right * _strafeSign;
-            if (dist > 15f) moveDir += transform.forward * 0.7f;
-            else if (dist < 6f) moveDir -= transform.forward * 0.6f;
-
-            ApplyCcMove(moveDir.normalized * 4.8f);
-
-            // Firing logic
-            if (Time.time < _reloadUntil) return;
-
             WeaponSpec spec = WeaponDatabase.Get(_avatar.CurrentWeapon);
+            float idealDist = Mathf.Clamp(spec.MaxRange * 0.45f, 7f, 22f);
+
+            // Calm, steady tactical positioning instead of erratic spinning
+            Vector3 moveDir = transform.right * (_strafeSign * 0.65f);
+            if (dist > idealDist + 4f) moveDir += transform.forward * 0.75f;
+            else if (dist < idealDist - 4f && dist > 3f) moveDir -= transform.forward * 0.45f;
+
+            ApplyCcMove(moveDir.normalized * 3.4f);
+
+            // Don't shoot if reloading, still reacting, or target is outside effective weapon range
+            if (Time.time < _reloadUntil) return;
+            if (Time.time - _targetAcquiredAt < 0.42f) return;
+            if (dist > spec.MaxRange * 0.75f) return;
+
             if (_magRemaining <= 0)
             {
                 _reloadUntil = Time.time + spec.ReloadDuration;
@@ -110,26 +129,42 @@ namespace IronSight.Player
                 return;
             }
 
+            if (Time.time < _burstPauseUntil) return;
+
+            if (_burstShotsLeft <= 0)
+            {
+                _burstShotsLeft = spec.IsAutomatic ? Random.Range(2, 5) : 1;
+            }
+
             if (Time.time >= _nextFireTime)
             {
-                _nextFireTime = Time.time + spec.FireInterval * Random.Range(1.35f, 2.2f);
+                float intervalScale = spec.IsAutomatic ? Random.Range(1.7f, 2.5f) : Random.Range(1.5f, 2.3f);
+                _nextFireTime = Time.time + Mathf.Max(0.14f, spec.FireInterval * intervalScale);
                 _magRemaining--;
+                _burstShotsLeft--;
 
-                Vector3 eye = transform.position + Vector3.up * 1.56f;
+                if (_burstShotsLeft <= 0)
+                {
+                    _burstPauseUntil = Time.time + (spec.IsAutomatic ? Random.Range(0.65f, 1.35f) : Random.Range(0.75f, 1.45f));
+                }
+
+                Vector3 eye = transform.position + Vector3.up * 1.54f;
                 Vector3 dir = (aimPoint - eye).normalized;
-                // Human-like bot accuracy spread
-                dir = FirstPersonController.ApplySpread(dir, 0.042f);
+                // Natural human-level dispersion so bots aren't aimbots
+                float botSpread = spec.PelletsPerShot > 1 ? 0.06f : 0.088f;
+                dir = FirstPersonController.ApplySpread(dir, botSpread);
                 GameManager.Instance.ServerProcessShot(_avatar.PlayerId, _avatar.CurrentWeapon, eye, dir, false, 0.0);
             }
         }
 
         private void PickNewWaypoint()
         {
-            _repathTime = Time.time + Random.Range(3.5f, 6.5f);
-            // Bias toward available weapon spawners if holding only pistol
-            if (_avatar.CurrentWeapon == WeaponId.Pistol && WeaponSpawner.AllSpawners.Count > 0 && Random.value < 0.75f)
+            _repathTime = Time.time + Random.Range(6.0f, 10.5f);
+
+            bool isGunGame = GameManager.Instance != null && GameManager.Instance.Mode == MatchMode.GunGame;
+            if (!isGunGame && _avatar.CurrentWeapon == WeaponId.Pistol && WeaponSpawner.AllSpawners.Count > 0 && Random.value < 0.65f)
             {
-                List<WeaponSpawner> avail = new List<WeaponSpawner>();
+                var avail = new List<WeaponSpawner>();
                 foreach (WeaponSpawner ws in WeaponSpawner.AllSpawners)
                 {
                     if (ws.IsAvailable && ws.Weapon != WeaponId.Pistol) avail.Add(ws);
@@ -143,11 +178,15 @@ namespace IronSight.Player
 
             if (ArenaMapBuilder.WaypointList.Count > 0)
             {
-                _moveTarget = ArenaMapBuilder.WaypointList[Random.Range(0, ArenaMapBuilder.WaypointList.Count)];
+                Vector3 next = ArenaMapBuilder.WaypointList[Random.Range(0, ArenaMapBuilder.WaypointList.Count)];
+                // Pick a waypoint meaningfully far away so bot doesn't spin in place
+                if (Vector3.Distance(next, transform.position) < 6f && ArenaMapBuilder.WaypointList.Count > 1)
+                    next = ArenaMapBuilder.WaypointList[Random.Range(0, ArenaMapBuilder.WaypointList.Count)];
+                _moveTarget = next;
             }
             else
             {
-                _moveTarget = new Vector3(Random.Range(-22f, 22f), 0f, Random.Range(-22f, 22f));
+                _moveTarget = new Vector3(Random.Range(-30f, 30f), 0f, Random.Range(-30f, 30f));
             }
         }
 
@@ -155,10 +194,10 @@ namespace IronSight.Player
         {
             Vector3 delta = worldTarget - transform.position;
             delta.y = 0f;
-            if (delta.sqrMagnitude > 0.05f)
+            if (delta.sqrMagnitude > 0.25f)
             {
                 Quaternion look = Quaternion.LookRotation(delta);
-                transform.rotation = Quaternion.Slerp(transform.rotation, look, 7f * Time.deltaTime);
+                transform.rotation = Quaternion.Slerp(transform.rotation, look, 4.2f * Time.deltaTime);
                 ApplyCcMove(delta.normalized * speed);
             }
             else
@@ -172,8 +211,7 @@ namespace IronSight.Player
             if (_cc.isGrounded)
             {
                 _verticalVel = -2f;
-                // Jump occasionally if stuck against a step/obstacle
-                if (horizVel.sqrMagnitude > 0.5f && Physics.Raycast(transform.position + Vector3.up * 0.4f, horizVel.normalized, 0.9f))
+                if (horizVel.sqrMagnitude > 0.5f && Physics.Raycast(transform.position + Vector3.up * 0.45f, horizVel.normalized, 1.0f))
                     _verticalVel = 7.0f;
             }
             else
@@ -185,22 +223,22 @@ namespace IronSight.Player
             _cc.Move(motion);
         }
 
-        private PlayerAvatar FindVisibleTarget(out Vector3 aimPoint)
+        private PlayerAvatar FindVisibleTarget(out Vector3 aimPoint, out float bestDist)
         {
             aimPoint = Vector3.zero;
+            bestDist = 42f;
             PlayerAvatar best = null;
-            float bestDist = 48f;
-            Vector3 eye = transform.position + Vector3.up * 1.56f;
+            Vector3 eye = transform.position + Vector3.up * 1.54f;
 
             foreach (PlayerAvatar cand in GameManager.Instance.AllAvatars)
             {
                 if (cand == null || cand == _avatar || cand.IsDead) continue;
 
-                // Aim mostly at chest, occasionally head
-                Vector3 targetPt = cand.transform.position + Vector3.up * (Random.value < 0.22f ? 1.62f : 1.15f);
+                // Aim reliably at center torso so headshots happen rarely & naturally
+                Vector3 targetPt = cand.transform.position + Vector3.up * 1.10f;
                 Vector3 to = targetPt - eye;
                 float dist = to.magnitude;
-                if (dist > bestDist) continue;
+                if (dist > bestDist || dist < 0.2f) continue;
 
                 if (Physics.Raycast(eye, to / dist, out RaycastHit hit, dist, ~0, QueryTriggerInteraction.Ignore))
                 {

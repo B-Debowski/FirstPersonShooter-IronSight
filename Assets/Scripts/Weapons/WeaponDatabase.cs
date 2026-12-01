@@ -6,10 +6,15 @@ namespace IronSight.Weapons
     public enum WeaponId : byte
     {
         Pistol = 0,
-        SMG = 1,
-        AssaultRifle = 2,
-        Shotgun = 3,
-        Sniper = 4
+        HeavyPistol = 1,
+        SMG = 2,
+        BurstSMG = 3,
+        Shotgun = 4,
+        AutoShotgun = 5,
+        AssaultRifle = 6,
+        LMG = 7,
+        DMR = 8,
+        Sniper = 9
     }
 
     public sealed class WeaponSpec
@@ -27,6 +32,9 @@ namespace IronSight.Weapons
         public float AdsSpreadMultiplier;
         public int PelletsPerShot;
         public float MaxRange;
+        public float FalloffStart;
+        public float FalloffEnd;
+        public float FalloffMinFactor;
         public float MoveSpeedMultiplier;
         public float AdsFov;
         public float RecoilPitch;
@@ -38,12 +46,29 @@ namespace IronSight.Weapons
     }
 
     /// <summary>
-    /// Single source of truth for all weapon ballistics, damage, and handling stats.
-    /// Headshot damage is strictly 2x BaseDamage across all weapons.
+    /// Single source of truth for all 10 weapons, range/falloff curves, and Gun Game progression.
+    /// Headshot damage is strictly 2x Body Damage at every distance.
     /// </summary>
     public static class WeaponDatabase
     {
         public const float HeadshotDamageMultiplier = 2.0f;
+
+        /// <summary>
+        /// Ordered 10-weapon ladder for Gun Game mode (one kill advances to the next weapon).
+        /// </summary>
+        public static readonly WeaponId[] GunGameOrder =
+        {
+            WeaponId.Pistol,
+            WeaponId.HeavyPistol,
+            WeaponId.SMG,
+            WeaponId.BurstSMG,
+            WeaponId.Shotgun,
+            WeaponId.AutoShotgun,
+            WeaponId.AssaultRifle,
+            WeaponId.LMG,
+            WeaponId.DMR,
+            WeaponId.Sniper
+        };
 
         private static readonly Dictionary<WeaponId, WeaponSpec> Specs = new Dictionary<WeaponId, WeaponSpec>
         {
@@ -54,7 +79,7 @@ namespace IronSight.Weapons
                     Id = WeaponId.Pistol,
                     DisplayName = "Sidearm P9",
                     ShortTag = "PISTOL",
-                    BaseDamage = 20, // Headshot: 40
+                    BaseDamage = 20, // Head: 40
                     FireInterval = 0.21f,
                     IsAutomatic = false,
                     MagazineSize = 12,
@@ -63,13 +88,44 @@ namespace IronSight.Weapons
                     BaseSpread = 0.008f,
                     AdsSpreadMultiplier = 0.22f,
                     PelletsPerShot = 1,
-                    MaxRange = 95f,
-                    MoveSpeedMultiplier = 1.03f,
+                    MaxRange = 65f,
+                    FalloffStart = 18f,
+                    FalloffEnd = 55f,
+                    FalloffMinFactor = 0.50f,
+                    MoveSpeedMultiplier = 1.04f,
                     AdsFov = 58f,
-                    RecoilPitch = 1.8f,
+                    RecoilPitch = 1.7f,
                     RecoilYaw = 0.45f,
                     HasSniperScope = false,
                     AccentColor = new Color(0.55f, 0.78f, 1.0f)
+                }
+            },
+            {
+                WeaponId.HeavyPistol,
+                new WeaponSpec
+                {
+                    Id = WeaponId.HeavyPistol,
+                    DisplayName = "Deagle .50",
+                    ShortTag = "DEAGLE",
+                    BaseDamage = 38, // Head: 76
+                    FireInterval = 0.40f,
+                    IsAutomatic = false,
+                    MagazineSize = 7,
+                    StartReserveAmmo = 35,
+                    ReloadDuration = 1.35f,
+                    BaseSpread = 0.010f,
+                    AdsSpreadMultiplier = 0.18f,
+                    PelletsPerShot = 1,
+                    MaxRange = 80f,
+                    FalloffStart = 22f,
+                    FalloffEnd = 65f,
+                    FalloffMinFactor = 0.55f,
+                    MoveSpeedMultiplier = 1.01f,
+                    AdsFov = 56f,
+                    RecoilPitch = 3.6f,
+                    RecoilYaw = 0.85f,
+                    HasSniperScope = false,
+                    AccentColor = new Color(0.95f, 0.82f, 0.35f)
                 }
             },
             {
@@ -79,7 +135,7 @@ namespace IronSight.Weapons
                     Id = WeaponId.SMG,
                     DisplayName = "Kestrel SMG",
                     ShortTag = "SMG",
-                    BaseDamage = 14, // Headshot: 28
+                    BaseDamage = 14, // Head: 28
                     FireInterval = 0.068f,
                     IsAutomatic = true,
                     MagazineSize = 36,
@@ -88,38 +144,44 @@ namespace IronSight.Weapons
                     BaseSpread = 0.022f,
                     AdsSpreadMultiplier = 0.28f,
                     PelletsPerShot = 1,
-                    MaxRange = 70f,
+                    MaxRange = 52f,
+                    FalloffStart = 14f,
+                    FalloffEnd = 42f,
+                    FalloffMinFactor = 0.42f,
                     MoveSpeedMultiplier = 1.05f,
                     AdsFov = 54f,
-                    RecoilPitch = 0.95f,
-                    RecoilYaw = 0.65f,
+                    RecoilPitch = 0.90f,
+                    RecoilYaw = 0.60f,
                     HasSniperScope = false,
                     AccentColor = new Color(0.25f, 0.95f, 0.75f)
                 }
             },
             {
-                WeaponId.AssaultRifle,
+                WeaponId.BurstSMG,
                 new WeaponSpec
                 {
-                    Id = WeaponId.AssaultRifle,
-                    DisplayName = "VX-47 Carbine",
-                    ShortTag = "RIFLE",
-                    BaseDamage = 22, // Headshot: 44
-                    FireInterval = 0.10f,
+                    Id = WeaponId.BurstSMG,
+                    DisplayName = "Vector-9 PDW",
+                    ShortTag = "PDW",
+                    BaseDamage = 17, // Head: 34
+                    FireInterval = 0.060f,
                     IsAutomatic = true,
                     MagazineSize = 30,
-                    StartReserveAmmo = 120,
-                    ReloadDuration = 1.75f,
-                    BaseSpread = 0.013f,
-                    AdsSpreadMultiplier = 0.20f,
+                    StartReserveAmmo = 150,
+                    ReloadDuration = 1.35f,
+                    BaseSpread = 0.017f,
+                    AdsSpreadMultiplier = 0.24f,
                     PelletsPerShot = 1,
-                    MaxRange = 130f,
-                    MoveSpeedMultiplier = 0.96f,
-                    AdsFov = 45f,
-                    RecoilPitch = 1.35f,
-                    RecoilYaw = 0.55f,
+                    MaxRange = 58f,
+                    FalloffStart = 16f,
+                    FalloffEnd = 46f,
+                    FalloffMinFactor = 0.45f,
+                    MoveSpeedMultiplier = 1.06f,
+                    AdsFov = 54f,
+                    RecoilPitch = 0.82f,
+                    RecoilYaw = 0.48f,
                     HasSniperScope = false,
-                    AccentColor = new Color(1.0f, 0.65f, 0.2f)
+                    AccentColor = new Color(0.32f, 0.78f, 1.0f)
                 }
             },
             {
@@ -129,22 +191,137 @@ namespace IronSight.Weapons
                     Id = WeaponId.Shotgun,
                     DisplayName = "Breacher-12",
                     ShortTag = "SHOTGUN",
-                    BaseDamage = 13, // 8 pellets = 104 body max, 208 headshot max
-                    FireInterval = 0.78f,
+                    BaseDamage = 15, // 9 pellets = 135 body max, 270 head max (close range!)
+                    FireInterval = 0.76f,
                     IsAutomatic = false,
                     MagazineSize = 6,
                     StartReserveAmmo = 30,
-                    ReloadDuration = 2.0f,
-                    BaseSpread = 0.058f,
-                    AdsSpreadMultiplier = 0.60f,
-                    PelletsPerShot = 8,
-                    MaxRange = 36f,
-                    MoveSpeedMultiplier = 0.95f,
+                    ReloadDuration = 1.95f,
+                    BaseSpread = 0.072f,
+                    AdsSpreadMultiplier = 0.62f,
+                    PelletsPerShot = 9,
+                    MaxRange = 18f,
+                    FalloffStart = 6f,
+                    FalloffEnd = 15f,
+                    FalloffMinFactor = 0.25f,
+                    MoveSpeedMultiplier = 0.96f,
                     AdsFov = 58f,
                     RecoilPitch = 4.2f,
                     RecoilYaw = 1.2f,
                     HasSniperScope = false,
                     AccentColor = new Color(1.0f, 0.32f, 0.28f)
+                }
+            },
+            {
+                WeaponId.AutoShotgun,
+                new WeaponSpec
+                {
+                    Id = WeaponId.AutoShotgun,
+                    DisplayName = "Sweeper-12",
+                    ShortTag = "AUTOSHOT",
+                    BaseDamage = 11, // 8 pellets = 88 body max, 176 head max
+                    FireInterval = 0.36f,
+                    IsAutomatic = true,
+                    MagazineSize = 12,
+                    StartReserveAmmo = 48,
+                    ReloadDuration = 2.05f,
+                    BaseSpread = 0.078f,
+                    AdsSpreadMultiplier = 0.65f,
+                    PelletsPerShot = 8,
+                    MaxRange = 18f,
+                    FalloffStart = 5f,
+                    FalloffEnd = 15f,
+                    FalloffMinFactor = 0.25f,
+                    MoveSpeedMultiplier = 0.94f,
+                    AdsFov = 58f,
+                    RecoilPitch = 3.1f,
+                    RecoilYaw = 1.1f,
+                    HasSniperScope = false,
+                    AccentColor = new Color(1.0f, 0.45f, 0.20f)
+                }
+            },
+            {
+                WeaponId.AssaultRifle,
+                new WeaponSpec
+                {
+                    Id = WeaponId.AssaultRifle,
+                    DisplayName = "VX-47 Carbine",
+                    ShortTag = "RIFLE",
+                    BaseDamage = 24, // Head: 48
+                    FireInterval = 0.10f,
+                    IsAutomatic = true,
+                    MagazineSize = 30,
+                    StartReserveAmmo = 120,
+                    ReloadDuration = 1.75f,
+                    BaseSpread = 0.013f,
+                    AdsSpreadMultiplier = 0.20f,
+                    PelletsPerShot = 1,
+                    MaxRange = 115f,
+                    FalloffStart = 26f,
+                    FalloffEnd = 85f,
+                    FalloffMinFactor = 0.45f,
+                    MoveSpeedMultiplier = 0.96f,
+                    AdsFov = 45f,
+                    RecoilPitch = 1.30f,
+                    RecoilYaw = 0.55f,
+                    HasSniperScope = false,
+                    AccentColor = new Color(1.0f, 0.65f, 0.2f)
+                }
+            },
+            {
+                WeaponId.LMG,
+                new WeaponSpec
+                {
+                    Id = WeaponId.LMG,
+                    DisplayName = "Titan LMG",
+                    ShortTag = "LMG",
+                    BaseDamage = 21, // Head: 42
+                    FireInterval = 0.088f,
+                    IsAutomatic = true,
+                    MagazineSize = 65,
+                    StartReserveAmmo = 195,
+                    ReloadDuration = 2.35f,
+                    BaseSpread = 0.018f,
+                    AdsSpreadMultiplier = 0.28f,
+                    PelletsPerShot = 1,
+                    MaxRange = 105f,
+                    FalloffStart = 24f,
+                    FalloffEnd = 80f,
+                    FalloffMinFactor = 0.48f,
+                    MoveSpeedMultiplier = 0.87f,
+                    AdsFov = 48f,
+                    RecoilPitch = 1.15f,
+                    RecoilYaw = 0.65f,
+                    HasSniperScope = false,
+                    AccentColor = new Color(0.55f, 0.85f, 0.30f)
+                }
+            },
+            {
+                WeaponId.DMR,
+                new WeaponSpec
+                {
+                    Id = WeaponId.DMR,
+                    DisplayName = "Valkyrie DMR",
+                    ShortTag = "DMR",
+                    BaseDamage = 42, // Head: 84
+                    FireInterval = 0.32f,
+                    IsAutomatic = false,
+                    MagazineSize = 12,
+                    StartReserveAmmo = 48,
+                    ReloadDuration = 1.90f,
+                    BaseSpread = 0.008f,
+                    AdsSpreadMultiplier = 0.08f,
+                    PelletsPerShot = 1,
+                    MaxRange = 140f,
+                    FalloffStart = 45f,
+                    FalloffEnd = 115f,
+                    FalloffMinFactor = 0.70f,
+                    MoveSpeedMultiplier = 0.92f,
+                    AdsFov = 36f,
+                    RecoilPitch = 2.6f,
+                    RecoilYaw = 0.50f,
+                    HasSniperScope = false,
+                    AccentColor = new Color(0.45f, 0.58f, 1.0f)
                 }
             },
             {
@@ -154,20 +331,23 @@ namespace IronSight.Weapons
                     Id = WeaponId.Sniper,
                     DisplayName = "Longshot Mk.II",
                     ShortTag = "SNIPER",
-                    BaseDamage = 65, // Headshot: 130 (1-tap kill)
-                    FireInterval = 1.10f,
+                    BaseDamage = 68, // Head: 136 (1-tap kill at ANY range!)
+                    FireInterval = 1.08f,
                     IsAutomatic = false,
                     MagazineSize = 5,
                     StartReserveAmmo = 25,
-                    ReloadDuration = 2.25f,
-                    BaseSpread = 0.016f,
+                    ReloadDuration = 2.20f,
+                    BaseSpread = 0.015f,
                     AdsSpreadMultiplier = 0.01f,
                     PelletsPerShot = 1,
-                    MaxRange = 220f,
+                    MaxRange = 260f,
+                    FalloffStart = 260f,
+                    FalloffEnd = 260f,
+                    FalloffMinFactor = 1.0f,
                     MoveSpeedMultiplier = 0.89f,
                     AdsFov = 20f,
-                    RecoilPitch = 5.0f,
-                    RecoilYaw = 0.8f,
+                    RecoilPitch = 4.8f,
+                    RecoilYaw = 0.75f,
                     HasSniperScope = true,
                     AccentColor = new Color(0.85f, 0.45f, 1.0f)
                 }
@@ -181,12 +361,18 @@ namespace IronSight.Weapons
 
         public static IEnumerable<WeaponSpec> All() => Specs.Values;
 
-        public static int ComputeDamage(WeaponId id, bool isHeadshot)
+        public static int ComputeDamage(WeaponId id, bool isHeadshot, float distance = 0f)
         {
             WeaponSpec spec = Get(id);
-            return isHeadshot
-                ? Mathf.RoundToInt(spec.BaseDamage * HeadshotDamageMultiplier)
-                : spec.BaseDamage;
+            float factor = 1.0f;
+            if (distance > spec.FalloffStart && spec.FalloffEnd > spec.FalloffStart)
+            {
+                float t = Mathf.Clamp01((distance - spec.FalloffStart) / (spec.FalloffEnd - spec.FalloffStart));
+                factor = Mathf.Lerp(1.0f, spec.FalloffMinFactor, t);
+            }
+
+            int bodyDmg = Mathf.Max(1, Mathf.RoundToInt(spec.BaseDamage * factor));
+            return isHeadshot ? bodyDmg * 2 : bodyDmg;
         }
     }
 }

@@ -5,7 +5,7 @@
 <h1 align="center">IronSight FPS</h1>
 
 <p align="center">
-  Tactical First-Person Shooter built in <strong>Unity 6 (URP)</strong> with custom <strong>UDP Online &amp; LAN Multiplayer</strong>, 5 distinct 3D weapon models, riverfront arena, AI bots, and strict <strong>2× Headshot Damage</strong>.
+  Tactical First-Person Shooter built in <strong>Unity 6 (URP)</strong> with custom <strong>UDP Online &amp; LAN Multiplayer</strong>, <strong>10 distinct 3D weapon models</strong>, <strong>Gun Game</strong> &amp; <strong>Deathmatch</strong> modes (with 5s dropped weapons), riverfront arena, AI bots, and strict <strong>2× Headshot Damage</strong>.
 </p>
 
 ---
@@ -41,17 +41,24 @@
 
 ---
 
-## 🔫 Arsenał i mapa (Headshot = 2× obrażenia!)
+## 🔫 Tryby gry, Arsenał (10 broni) i Mapa
 
-Wszystkie bronie pojawiają się na dedykowanych padach w różnych częściach powiększonej mapy (rzeka, 3 mosty, wieża snajperska, magazyn CQB, drzewa i krzewy):
+- **Deathmatch:** zbierasz bronie ze spawnów na mapie oraz przez **5 sekund** możesz podnieść broń upuszczoną przez zabitego przeciwnika.
+- **Gun Game:** po każdym zabójstwie automatycznie awansujesz na kolejną z **10 broni** (kto pierwszy przejdzie przez całą drabinkę, wygrywa!).
+- **Zasięg i Headshot 2×:** każda broń ma własny zasięg i spadek obrażeń na dystansie (strzelby są zabójcze z bliska, karabiny trafiają z daleka z mniejszym dmg, a snajperka ma maksymalny zasięg i zawsze zabija strzałem w głowę na hita).
 
-| Broń | Typ | Obrażenia (Ciało) | Headshot (2×) | Lokalizacja na mapie |
-| :--- | :--- | :---: | :---: | :--- |
-| **Sidearm P9** | Pistolet (startowy) | 20 | **40** | Start + mosty boczne |
-| **Kestrel SMG** | PM (celownik Holo) | 14 | **28** | Zachodni pomost & Wschodni Yard |
-| **VX-47 Carbine** | Karabin (Red-Dot) | 22 | **44** | Główny Most & Północny Dziedziniec |
-| **Breacher-12** | Strzelba (8 śrucin, Ghost-Ring) | 13 × 8 | **26 × 8** | Południowy Magazyn CQB |
-| **Longshot Mk.II** | Snajperka (Luneta) | 65 | **130** *(1-hit)* | Północna Wieża Snajperska |
+| # | Broń | Typ | Ciało | Headshot (2×) | Zasięg |
+| :-: | :--- | :--- | :---: | :---: | :---: |
+| 1 | **Sidearm P9** | Pistolet | 20 | **40** | 65m |
+| 2 | **Deagle .50** | Ciężki pistolet | 38 | **76** | 80m |
+| 3 | **Kestrel SMG** | PM (Holo) | 14 | **28** | 52m |
+| 4 | **Vector-9 PDW** | PM z tłumikiem | 17 | **34** | 58m |
+| 5 | **Breacher-12** | Strzelba (9 śrucin) | 15×9 | **30×9** | 18m |
+| 6 | **Sweeper-12** | Auto-Strzelba (8 śrucin) | 11×8 | **22×8** | 18m |
+| 7 | **VX-47 Carbine** | Karabin (Red-Dot) | 24 | **48** | 115m |
+| 8 | **Titan LMG** | Ciężki RKM (65 nab.) | 21 | **42** | 105m |
+| 9 | **Valkyrie DMR** | Karabin wyborowy | 42 | **84** | 140m |
+| 10 | **Longshot Mk.II** | Snajperka (Luneta) | 68 | **136** *(1-hit)* | 260m |
 
 ---
 

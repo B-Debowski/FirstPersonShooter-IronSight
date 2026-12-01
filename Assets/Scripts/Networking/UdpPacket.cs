@@ -7,6 +7,12 @@ using UnityEngine;
 
 namespace IronSight.Networking
 {
+    public enum MatchMode : byte
+    {
+        Deathmatch = 0,
+        GunGame = 1
+    }
+
     public enum PacketType : byte
     {
         ConnectRequest = 1,
@@ -24,7 +30,10 @@ namespace IronSight.Networking
         WeaponPickupRequest = 13,
         WeaponPickupGranted = 14,
         MatchStateEvent = 15,
-        PunchHello = 16
+        PunchHello = 16,
+        WeaponDropSpawn = 17,
+        WeaponDropPickupRequest = 18,
+        WeaponDropPickupGranted = 19
     }
 
     public struct PlayerNetState
@@ -71,13 +80,14 @@ namespace IronSight.Networking
             return ms.ToArray();
         }
 
-        public static byte[] BuildConnectAccept(uint reliableSeq, byte assignedId, ushort targetKills, byte hostId, string hostName)
+        public static byte[] BuildConnectAccept(uint reliableSeq, byte assignedId, ushort targetKills, MatchMode mode, byte hostId, string hostName)
         {
             using var ms = new MemoryStream(64);
             using var bw = new BinaryWriter(ms, Encoding.UTF8);
             WriteHeader(bw, PacketType.ConnectAccept, reliableSeq);
             bw.Write(assignedId);
             bw.Write(targetKills);
+            bw.Write((byte)mode);
             bw.Write(hostId);
             bw.Write(hostName ?? "Host");
             return ms.ToArray();
@@ -159,6 +169,7 @@ namespace IronSight.Networking
         public static byte[] BuildWorldSnapshot(
             uint serverTick,
             ushort targetKills,
+            MatchMode mode,
             List<PlayerNetState> players,
             List<SpawnerNetState> spawners)
         {
@@ -167,6 +178,7 @@ namespace IronSight.Networking
             WriteHeader(bw, PacketType.WorldSnapshot, 0);
             bw.Write(serverTick);
             bw.Write(targetKills);
+            bw.Write((byte)mode);
 
             byte pCount = (byte)Mathf.Min(players.Count, 255);
             bw.Write(pCount);
@@ -298,6 +310,38 @@ namespace IronSight.Networking
             bw.Write(matchOver);
             bw.Write(winnerId);
             bw.Write(winnerName ?? "");
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildWeaponDropSpawn(uint reliableSeq, uint dropId, WeaponId weapon, Vector3 position, float lifetime)
+        {
+            using var ms = new MemoryStream(32);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.WeaponDropSpawn, reliableSeq);
+            bw.Write(dropId);
+            bw.Write((byte)weapon);
+            WriteVector3(bw, position);
+            bw.Write(lifetime);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildWeaponDropPickupRequest(uint reliableSeq, uint dropId)
+        {
+            using var ms = new MemoryStream(16);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.WeaponDropPickupRequest, reliableSeq);
+            bw.Write(dropId);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildWeaponDropPickupGranted(uint reliableSeq, byte playerId, uint dropId, WeaponId weapon)
+        {
+            using var ms = new MemoryStream(20);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.WeaponDropPickupGranted, reliableSeq);
+            bw.Write(playerId);
+            bw.Write(dropId);
+            bw.Write((byte)weapon);
             return ms.ToArray();
         }
 

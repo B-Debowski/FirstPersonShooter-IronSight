@@ -148,15 +148,19 @@ namespace IronSight.Map
             // 10. Vegetation: Trees, Bushes, and Riverside Reeds
             BuildVegetation();
 
-            // 11. Weapon Spawners — every gun placed in a distinct strategic zone
-            CreateWeaponSpawner(0, WeaponId.AssaultRifle, new Vector3(0f, 1.78f, 0f));       // Center Main Bridge
-            CreateWeaponSpawner(1, WeaponId.Sniper, new Vector3(0f, 4.30f, 39f));            // North Sniper Tower
-            CreateWeaponSpawner(2, WeaponId.Shotgun, new Vector3(0f, 0f, -38f));             // South Warehouse
-            CreateWeaponSpawner(3, WeaponId.SMG, new Vector3(-39f, 2.62f, -24f));            // West Catwalk
-            CreateWeaponSpawner(4, WeaponId.SMG, new Vector3(38f, 0f, 19f));                 // East Generator Yard
-            CreateWeaponSpawner(5, WeaponId.AssaultRifle, new Vector3(0f, 0f, 22f));         // North Mid Courtyard
-            CreateWeaponSpawner(6, WeaponId.Pistol, new Vector3(-31f, 0.92f, 0f));           // West Wood Bridge
-            CreateWeaponSpawner(7, WeaponId.Pistol, new Vector3(31f, 1.14f, 0f));            // East Steel Bridge
+            // 11. Weapon Spawners — all 10 distinct weapons placed across the arena
+            CreateWeaponSpawner(0, WeaponId.AssaultRifle, new Vector3(0f, 1.78f, 0f));        // Center Main Bridge
+            CreateWeaponSpawner(1, WeaponId.Sniper, new Vector3(0f, 4.30f, 39f));             // North Sniper Tower
+            CreateWeaponSpawner(2, WeaponId.Shotgun, new Vector3(0f, 0f, -38f));              // South Warehouse
+            CreateWeaponSpawner(3, WeaponId.SMG, new Vector3(-39f, 2.62f, -24f));             // West Catwalk
+            CreateWeaponSpawner(4, WeaponId.SMG, new Vector3(38f, 0f, 19f));                  // East Generator Yard
+            CreateWeaponSpawner(5, WeaponId.LMG, new Vector3(0f, 0f, 22f));                   // North Mid Courtyard
+            CreateWeaponSpawner(6, WeaponId.HeavyPistol, new Vector3(-31f, 0.92f, 0f));       // West Wood Bridge
+            CreateWeaponSpawner(7, WeaponId.DMR, new Vector3(31f, 1.14f, 0f));                // East Steel Bridge
+            CreateWeaponSpawner(8, WeaponId.BurstSMG, new Vector3(-22f, 0f, 14f));            // NW Forest Flank
+            CreateWeaponSpawner(9, WeaponId.AutoShotgun, new Vector3(22f, 0f, -14f));         // SE Bunker Flank
+            CreateWeaponSpawner(10, WeaponId.Pistol, new Vector3(-16f, 0f, -26f));            // SW Courtyard
+            CreateWeaponSpawner(11, WeaponId.AssaultRifle, new Vector3(16f, 0f, 26f));        // NE Courtyard
 
             // 12. Lighting & Atmosphere
             BuildLights();
