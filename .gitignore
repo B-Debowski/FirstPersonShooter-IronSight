@@ -12,8 +12,9 @@
 [Aa]ssets/[Ss]treamingAssets/aa.meta
 [Aa]ssets/[Ss]treamingAssets/aa/*
 
-# Release archives (upload to GitHub Releases instead of Git history)
+# Release archives & local root launcher (upload zip to GitHub Releases instead)
 Releases/
+/IronSightFPS.exe
 
 # Nested unused blank template project
 FPS_shooter/
