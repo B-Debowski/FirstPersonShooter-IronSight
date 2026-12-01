@@ -1,0 +1,342 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using IronSight.Weapons;
+using UnityEngine;
+
+namespace IronSight.Networking
+{
+    public enum PacketType : byte
+    {
+        ConnectRequest = 1,
+        ConnectAccept = 2,
+        ConnectReject = 3,
+        Disconnect = 4,
+        Ack = 5,
+        Ping = 6,
+        Pong = 7,
+        ClientInputState = 8,
+        WorldSnapshot = 9,
+        FireEvent = 10,
+        DamageFeedback = 11,
+        KillEvent = 12,
+        WeaponPickupRequest = 13,
+        WeaponPickupGranted = 14,
+        MatchStateEvent = 15,
+        PunchHello = 16
+    }
+
+    public struct PlayerNetState
+    {
+        public byte PlayerId;
+        public string Name;
+        public Vector3 Position;
+        public float Yaw;
+        public float Pitch;
+        public byte Health;
+        public ushort Kills;
+        public ushort Deaths;
+        public WeaponId Weapon;
+        public bool IsDead;
+        public bool IsCrouching;
+        public bool IsBot;
+        public ushort PingMs;
+    }
+
+    public struct SpawnerNetState
+    {
+        public byte SpawnerId;
+        public bool IsAvailable;
+        public float RespawnRemaining;
+    }
+
+    /// <summary>
+    /// Compact binary UDP serializer/deserializer for IronSight packets.
+    /// Format: [Magic:2 ('I','S')][PacketType:1][ReliableSeq:4 (0 = unreliable)][Payload...]
+    /// </summary>
+    public static class UdpPacket
+    {
+        public const ushort ProtocolVersion = 1;
+        private const byte Magic0 = (byte)'I';
+        private const byte Magic1 = (byte)'S';
+
+        public static byte[] BuildConnectRequest(uint reliableSeq, string playerName)
+        {
+            using var ms = new MemoryStream(64);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.ConnectRequest, reliableSeq);
+            bw.Write(ProtocolVersion);
+            bw.Write(playerName ?? "Player");
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildConnectAccept(uint reliableSeq, byte assignedId, ushort targetKills, byte hostId, string hostName)
+        {
+            using var ms = new MemoryStream(64);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.ConnectAccept, reliableSeq);
+            bw.Write(assignedId);
+            bw.Write(targetKills);
+            bw.Write(hostId);
+            bw.Write(hostName ?? "Host");
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildConnectReject(uint reliableSeq, string reason)
+        {
+            using var ms = new MemoryStream(64);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.ConnectReject, reliableSeq);
+            bw.Write(reason ?? "Rejected");
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildDisconnect(uint reliableSeq, byte playerId)
+        {
+            using var ms = new MemoryStream(16);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.Disconnect, reliableSeq);
+            bw.Write(playerId);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildAck(uint ackedSeq)
+        {
+            using var ms = new MemoryStream(12);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.Ack, 0);
+            bw.Write(ackedSeq);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildPing(double clientTime)
+        {
+            using var ms = new MemoryStream(16);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.Ping, 0);
+            bw.Write(clientTime);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildPong(double echoedClientTime)
+        {
+            using var ms = new MemoryStream(16);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.Pong, 0);
+            bw.Write(echoedClientTime);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildPunchHello()
+        {
+            using var ms = new MemoryStream(8);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.PunchHello, 0);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildClientInputState(
+            uint stateSeq,
+            Vector3 position,
+            float yaw,
+            float pitch,
+            WeaponId weapon,
+            bool isCrouching)
+        {
+            using var ms = new MemoryStream(40);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.ClientInputState, 0);
+            bw.Write(stateSeq);
+            WriteVector3(bw, position);
+            bw.Write(yaw);
+            bw.Write(pitch);
+            bw.Write((byte)weapon);
+            bw.Write(isCrouching);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildWorldSnapshot(
+            uint serverTick,
+            ushort targetKills,
+            List<PlayerNetState> players,
+            List<SpawnerNetState> spawners)
+        {
+            using var ms = new MemoryStream(512);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.WorldSnapshot, 0);
+            bw.Write(serverTick);
+            bw.Write(targetKills);
+
+            byte pCount = (byte)Mathf.Min(players.Count, 255);
+            bw.Write(pCount);
+            for (int i = 0; i < pCount; i++)
+            {
+                PlayerNetState p = players[i];
+                bw.Write(p.PlayerId);
+                bw.Write(p.Name ?? "Player");
+                WriteVector3(bw, p.Position);
+                bw.Write(p.Yaw);
+                bw.Write(p.Pitch);
+                bw.Write(p.Health);
+                bw.Write(p.Kills);
+                bw.Write(p.Deaths);
+                bw.Write((byte)p.Weapon);
+                byte flags = 0;
+                if (p.IsDead) flags |= 1;
+                if (p.IsCrouching) flags |= 2;
+                if (p.IsBot) flags |= 4;
+                bw.Write(flags);
+                bw.Write(p.PingMs);
+            }
+
+            byte sCount = (byte)Mathf.Min(spawners.Count, 255);
+            bw.Write(sCount);
+            for (int i = 0; i < sCount; i++)
+            {
+                SpawnerNetState s = spawners[i];
+                bw.Write(s.SpawnerId);
+                bw.Write(s.IsAvailable);
+                bw.Write(s.RespawnRemaining);
+            }
+
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildFireEvent(
+            uint reliableSeq,
+            WeaponId weapon,
+            Vector3 origin,
+            Vector3 direction,
+            bool isAds)
+        {
+            using var ms = new MemoryStream(40);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.FireEvent, reliableSeq);
+            bw.Write((byte)weapon);
+            WriteVector3(bw, origin);
+            WriteVector3(bw, direction);
+            bw.Write(isAds);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildDamageFeedback(
+            uint reliableSeq,
+            byte shooterId,
+            byte victimId,
+            WeaponId weapon,
+            ushort damage,
+            bool isHeadshot,
+            Vector3 rayOrigin,
+            Vector3 hitPoint,
+            byte victimNewHp)
+        {
+            using var ms = new MemoryStream(48);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.DamageFeedback, reliableSeq);
+            bw.Write(shooterId);
+            bw.Write(victimId);
+            bw.Write((byte)weapon);
+            bw.Write(damage);
+            bw.Write(isHeadshot);
+            WriteVector3(bw, rayOrigin);
+            WriteVector3(bw, hitPoint);
+            bw.Write(victimNewHp);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildKillEvent(
+            uint reliableSeq,
+            byte killerId,
+            string killerName,
+            byte victimId,
+            string victimName,
+            WeaponId weapon,
+            bool isHeadshot,
+            ushort killerKills,
+            ushort victimDeaths)
+        {
+            using var ms = new MemoryStream(96);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.KillEvent, reliableSeq);
+            bw.Write(killerId);
+            bw.Write(killerName ?? "Unknown");
+            bw.Write(victimId);
+            bw.Write(victimName ?? "Unknown");
+            bw.Write((byte)weapon);
+            bw.Write(isHeadshot);
+            bw.Write(killerKills);
+            bw.Write(victimDeaths);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildWeaponPickupRequest(uint reliableSeq, byte spawnerId)
+        {
+            using var ms = new MemoryStream(12);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.WeaponPickupRequest, reliableSeq);
+            bw.Write(spawnerId);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildWeaponPickupGranted(uint reliableSeq, byte playerId, byte spawnerId, WeaponId weapon)
+        {
+            using var ms = new MemoryStream(16);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.WeaponPickupGranted, reliableSeq);
+            bw.Write(playerId);
+            bw.Write(spawnerId);
+            bw.Write((byte)weapon);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildMatchStateEvent(uint reliableSeq, bool matchOver, byte winnerId, string winnerName)
+        {
+            using var ms = new MemoryStream(48);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.MatchStateEvent, reliableSeq);
+            bw.Write(matchOver);
+            bw.Write(winnerId);
+            bw.Write(winnerName ?? "");
+            return ms.ToArray();
+        }
+
+        public static bool TryReadHeader(byte[] data, int length, out PacketType type, out uint reliableSeq, out BinaryReader reader)
+        {
+            type = default;
+            reliableSeq = 0;
+            reader = null;
+
+            if (data == null || length < 7) return false;
+            if (data[0] != Magic0 || data[1] != Magic1) return false;
+
+            var ms = new MemoryStream(data, 0, length, false);
+            reader = new BinaryReader(ms, Encoding.UTF8);
+            reader.ReadByte(); // Magic0
+            reader.ReadByte(); // Magic1
+            type = (PacketType)reader.ReadByte();
+            reliableSeq = reader.ReadUInt32();
+            return true;
+        }
+
+        private static void WriteHeader(BinaryWriter bw, PacketType type, uint reliableSeq)
+        {
+            bw.Write(Magic0);
+            bw.Write(Magic1);
+            bw.Write((byte)type);
+            bw.Write(reliableSeq);
+        }
+
+        public static void WriteVector3(BinaryWriter bw, Vector3 v)
+        {
+            bw.Write(v.x);
+            bw.Write(v.y);
+            bw.Write(v.z);
+        }
+
+        public static Vector3 ReadVector3(BinaryReader br)
+        {
+            return new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+        }
+    }
+}

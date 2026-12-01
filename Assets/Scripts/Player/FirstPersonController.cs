@@ -1,0 +1,630 @@
+using System.Collections.Generic;
+using IronSight.Core;
+using IronSight.Networking;
+using IronSight.Weapons;
+using UnityEngine;
+
+namespace IronSight.Player
+{
+    /// <summary>
+    /// Full first-person shooter controller: movement (sprint, crouch, jump with coyote/buffer),
+    /// mouse look, genuine aligned ADS sights & sniper scope, 2-slot weapon loadout,
+    /// reload, muzzle-origin tracers, impact sparks, and shot dispatch (Solo/Host/Client UDP).
+    /// </summary>
+    [RequireComponent(typeof(CharacterController))]
+    public sealed class FirstPersonController : MonoBehaviour
+    {
+        public sealed class WeaponSlotState
+        {
+            public WeaponId Id;
+            public int Mag;
+            public int Reserve;
+        }
+
+        private const float BaseWalkSpeed = 6.4f;
+        private const float SprintMultiplier = 1.44f;
+        private const float CrouchMultiplier = 0.58f;
+        private const float JumpSpeed = 7.6f;
+        private const float Gravity = -21f;
+        private const float StandHeight = 1.80f;
+        private const float CrouchHeight = 1.24f;
+        private const float StandEyeY = 1.58f;
+        private const float CrouchEyeY = 1.04f;
+
+        private CharacterController _cc;
+        private Camera _cam;
+        private Transform _cameraPivot;
+        private Transform _viewmodelRoot;
+        private GameObject _viewmodelGun;
+        private Transform _viewmodelMuzzle;
+        private Transform _viewmodelSight;
+        private GameObject _muzzleFlashSphere;
+        private float _muzzleFlashTimer;
+
+        private PlayerAvatar _avatar;
+        private float _yaw;
+        private float _pitch;
+        private float _recoilPitch;
+        private float _recoilYaw;
+        private float _damageRoll;
+        private Vector3 _velocity;
+        private float _nextFireTime;
+        private float _reloadEndTime;
+        private bool _isReloading;
+        private bool _isCrouching;
+        private bool _isSprinting;
+        private bool _isAds;
+        private float _lastGroundedTime = -10f;
+        private float _jumpBufferedUntil = -10f;
+        private float _footstepAccum;
+        private float _bobPhase;
+        private float _gunKickZ;
+        private float _gunKickRot;
+        private float _netSendTimer;
+
+        private readonly WeaponSlotState[] _slots = new WeaponSlotState[2];
+        private int _activeSlot = 1; // Slot 0 = Primary (picked up), Slot 1 = Sidearm Pistol
+
+        public bool ControlsLocked { get; set; }
+        public float CurrentSpreadFactor { get; private set; }
+        public bool IsAds => _isAds;
+        public bool IsCrouching => _isCrouching;
+        public bool IsSprinting => _isSprinting;
+        public bool IsSniperScoped => _isAds && CurrentSpec.HasSniperScope && !IsReloading;
+        public bool IsReloading => _isReloading;
+        public float ReloadProgress => _isReloading
+            ? 1f - Mathf.Clamp01((_reloadEndTime - Time.time) / Mathf.Max(0.1f, CurrentSpec.ReloadDuration))
+            : 0f;
+        public WeaponSlotState ActiveSlotState => _slots[_activeSlot];
+        public WeaponSlotState PrimarySlotState => _slots[0];
+        public WeaponSlotState SecondarySlotState => _slots[1];
+        public WeaponSpec CurrentSpec => WeaponDatabase.Get(ActiveSlotState != null ? ActiveSlotState.Id : WeaponId.Pistol);
+        public Camera PlayerCamera => _cam;
+
+        public Vector3 ViewmodelMuzzleWorldPos =>
+            _viewmodelMuzzle != null
+                ? _viewmodelMuzzle.position
+                : (_cam != null ? _cam.transform.position + _cam.transform.forward * 0.55f : transform.position);
+
+        public void Initialize(PlayerAvatar avatar, Camera cam)
+        {
+            _avatar = avatar;
+            _cam = cam;
+            _cc = GetComponent<CharacterController>();
+            _cc.radius = 0.36f;
+            _cc.height = StandHeight;
+            _cc.center = new Vector3(0f, StandHeight * 0.5f, 0f);
+            _cc.stepOffset = 0.45f;
+            _cc.slopeLimit = 52f;
+
+            _cameraPivot = new GameObject("CameraPivot").transform;
+            _cameraPivot.SetParent(transform, false);
+            _cameraPivot.localPosition = new Vector3(0f, StandEyeY, 0f);
+
+            _cam.transform.SetParent(_cameraPivot, false);
+            _cam.transform.localPosition = Vector3.zero;
+            _cam.transform.localRotation = Quaternion.identity;
+            _cam.nearClipPlane = 0.04f;
+            _cam.fieldOfView = GameSettings.FieldOfView;
+
+            _viewmodelRoot = new GameObject("ViewmodelRoot").transform;
+            _viewmodelRoot.SetParent(_cam.transform, false);
+            _viewmodelRoot.localPosition = new Vector3(0.24f, -0.22f, 0.44f);
+
+            ResetLoadout();
+        }
+
+        public void ResetLoadout()
+        {
+            _slots[0] = null;
+            WeaponSpec pistol = WeaponDatabase.Get(WeaponId.Pistol);
+            _slots[1] = new WeaponSlotState
+            {
+                Id = WeaponId.Pistol,
+                Mag = pistol.MagazineSize,
+                Reserve = pistol.StartReserveAmmo
+            };
+            _activeSlot = 1;
+            _isReloading = false;
+            _isAds = false;
+            _isCrouching = false;
+            _isSprinting = false;
+            _recoilPitch = 0f;
+            _recoilYaw = 0f;
+            _damageRoll = 0f;
+            _velocity = Vector3.zero;
+            RebuildViewmodel();
+        }
+
+        public void TeleportTo(Vector3 pos, float yaw)
+        {
+            if (_cc != null) _cc.enabled = false;
+            transform.position = pos;
+            _yaw = yaw;
+            _pitch = 0f;
+            _velocity = Vector3.zero;
+            transform.rotation = Quaternion.Euler(0f, _yaw, 0f);
+            if (_cc != null) _cc.enabled = true;
+            if (_avatar != null) _avatar.SetPoseImmediate(pos, yaw, 0f, false);
+        }
+
+        public void TriggerDamageCameraPunch()
+        {
+            _recoilPitch = Mathf.Min(_recoilPitch + 1.4f, 10f);
+            _damageRoll = (Random.value > 0.5f ? 1f : -1f) * 3.8f;
+        }
+
+        public bool GrantPickedUpWeapon(WeaponId weapon)
+        {
+            WeaponSpec spec = WeaponDatabase.Get(weapon);
+            if (weapon == WeaponId.Pistol)
+            {
+                _slots[1].Mag = spec.MagazineSize;
+                _slots[1].Reserve = spec.StartReserveAmmo;
+                SwitchToSlot(1);
+                return true;
+            }
+
+            if (_slots[0] != null && _slots[0].Id == weapon)
+            {
+                _slots[0].Mag = spec.MagazineSize;
+                _slots[0].Reserve = spec.StartReserveAmmo;
+                _isReloading = false;
+                SwitchToSlot(0);
+                return true;
+            }
+
+            _slots[0] = new WeaponSlotState
+            {
+                Id = weapon,
+                Mag = spec.MagazineSize,
+                Reserve = spec.StartReserveAmmo
+            };
+            _isReloading = false;
+            SwitchToSlot(0);
+            return true;
+        }
+
+        public bool HasWeaponEquippedOrSlotted(WeaponId weapon)
+        {
+            if (weapon == WeaponId.Pistol) return false;
+            return _slots[0] != null && _slots[0].Id == weapon;
+        }
+
+        private void Update()
+        {
+            if (_cam == null || _avatar == null) return;
+
+            bool alive = !_avatar.IsDead;
+            bool canControl = alive && !ControlsLocked;
+
+            if (canControl)
+            {
+                HandleLook();
+                HandleMovement();
+                HandleWeaponActions();
+            }
+            else
+            {
+                _isAds = false;
+                _isSprinting = false;
+                if (_cc.enabled)
+                {
+                    if (!_cc.isGrounded) _velocity.y += Gravity * Time.deltaTime;
+                    else _velocity.y = -2f;
+                    _cc.Move(new Vector3(0f, _velocity.y, 0f) * Time.deltaTime);
+                }
+            }
+
+            UpdateCameraAndViewmodel(canControl);
+            SyncLocalAvatarAndNetwork();
+        }
+
+        private void HandleLook()
+        {
+            float sens = GameSettings.MouseSensitivity;
+            if (IsSniperScoped) sens *= 0.32f;
+            else if (_isAds) sens *= 0.62f;
+
+            float mx = Input.GetAxisRaw("Mouse X") * sens * 2.0f;
+            float my = Input.GetAxisRaw("Mouse Y") * sens * 2.0f;
+            if (GameSettings.InvertY) my = -my;
+
+            _yaw += mx;
+            _pitch = Mathf.Clamp(_pitch - my, -86f, 86f);
+
+            _recoilPitch = Mathf.MoveTowards(_recoilPitch, 0f, 14f * Time.deltaTime);
+            _recoilYaw = Mathf.MoveTowards(_recoilYaw, 0f, 10f * Time.deltaTime);
+            _damageRoll = Mathf.MoveTowards(_damageRoll, 0f, 18f * Time.deltaTime);
+
+            transform.rotation = Quaternion.Euler(0f, _yaw + _recoilYaw, 0f);
+            float effectivePitch = Mathf.Clamp(_pitch - _recoilPitch, -88f, 88f);
+            _cameraPivot.localRotation = Quaternion.Euler(effectivePitch, 0f, _damageRoll);
+        }
+
+        private void HandleMovement()
+        {
+            bool grounded = _cc.isGrounded;
+            if (grounded)
+            {
+                _lastGroundedTime = Time.time;
+                if (_velocity.y < 0f) _velocity.y = -2.5f;
+            }
+
+            _isCrouching = Input.GetKey(KeyCode.C) || Input.GetKey(KeyCode.LeftControl);
+
+            float h = Input.GetAxisRaw("Horizontal");
+            float v = Input.GetAxisRaw("Vertical");
+            Vector3 wishDir = (transform.right * h + transform.forward * v);
+            if (wishDir.sqrMagnitude > 1f) wishDir.Normalize();
+
+            bool hasMoveInput = wishDir.sqrMagnitude > 0.01f;
+            bool wantsSprint = Input.GetKey(KeyCode.LeftShift) && !_isCrouching && !_isAds && hasMoveInput && v >= -0.05f;
+            _isSprinting = wantsSprint && grounded;
+
+            float speed = BaseWalkSpeed * CurrentSpec.MoveSpeedMultiplier;
+            if (_isCrouching) speed *= CrouchMultiplier;
+            else if (wantsSprint) speed *= SprintMultiplier;
+            else if (_isAds) speed *= 0.72f;
+
+            Vector3 horizVel = wishDir * speed;
+            _velocity.x = Mathf.Lerp(_velocity.x, horizVel.x, grounded ? 16f * Time.deltaTime : 6f * Time.deltaTime);
+            _velocity.z = Mathf.Lerp(_velocity.z, horizVel.z, grounded ? 16f * Time.deltaTime : 6f * Time.deltaTime);
+
+            if (Input.GetKeyDown(KeyCode.Space) || Input.GetButtonDown("Jump"))
+            {
+                _jumpBufferedUntil = Time.time + 0.12f;
+            }
+
+            // Coyote time + jump buffer for super-responsive jumping
+            if (Time.time <= _jumpBufferedUntil && Time.time - _lastGroundedTime <= 0.12f)
+            {
+                _velocity.y = JumpSpeed;
+                _isCrouching = false;
+                _jumpBufferedUntil = -10f;
+                _lastGroundedTime = -10f;
+            }
+
+            _velocity.y += Gravity * Time.deltaTime;
+            _cc.Move(_velocity * Time.deltaTime);
+
+            float targetH = _isCrouching ? CrouchHeight : StandHeight;
+            _cc.height = Mathf.Lerp(_cc.height, targetH, 14f * Time.deltaTime);
+            _cc.center = new Vector3(0f, _cc.height * 0.5f, 0f);
+            float targetEye = _isCrouching ? CrouchEyeY : StandEyeY;
+            Vector3 pivotPos = _cameraPivot.localPosition;
+            pivotPos.y = Mathf.Lerp(pivotPos.y, targetEye, 14f * Time.deltaTime);
+            _cameraPivot.localPosition = pivotPos;
+
+            float flatSpeed = new Vector2(_velocity.x, _velocity.z).magnitude;
+            CurrentSpreadFactor = Mathf.Clamp01(flatSpeed / 8.5f);
+            if (grounded && flatSpeed > 1.4f)
+            {
+                float stepRate = wantsSprint ? 2.95f : (_isCrouching ? 1.55f : 2.15f);
+                _footstepAccum += Time.deltaTime * stepRate;
+                if (_footstepAccum >= 1f)
+                {
+                    _footstepAccum = 0f;
+                    ProceduralAudio.Instance?.PlayFootstep(transform.position, true);
+                }
+            }
+        }
+
+        private void HandleWeaponActions()
+        {
+            if (Input.GetKeyDown(KeyCode.Alpha1) && _slots[0] != null) SwitchToSlot(0);
+            if (Input.GetKeyDown(KeyCode.Alpha2)) SwitchToSlot(1);
+
+            float scroll = Input.GetAxisRaw("Mouse ScrollWheel");
+            if (Mathf.Abs(scroll) > 0.01f && _slots[0] != null)
+            {
+                SwitchToSlot(_activeSlot == 0 ? 1 : 0);
+            }
+
+            if (_isReloading && Time.time >= _reloadEndTime)
+            {
+                CompleteReload();
+            }
+
+            if (Input.GetKeyDown(KeyCode.R) && !_isReloading)
+            {
+                TryStartReload();
+            }
+
+            _isAds = Input.GetMouseButton(1) && !_isReloading;
+
+            WeaponSpec spec = CurrentSpec;
+            bool trigger = spec.IsAutomatic ? Input.GetMouseButton(0) : Input.GetMouseButtonDown(0);
+            if (trigger && Time.time >= _nextFireTime && !_isReloading)
+            {
+                FireActiveWeapon();
+            }
+        }
+
+        private void SwitchToSlot(int slotIndex)
+        {
+            if (slotIndex < 0 || slotIndex > 1 || _slots[slotIndex] == null) return;
+            if (_activeSlot == slotIndex && _viewmodelGun != null) return;
+            _activeSlot = slotIndex;
+            _isReloading = false;
+            _isAds = false;
+            RebuildViewmodel();
+        }
+
+        private void TryStartReload()
+        {
+            WeaponSlotState slot = ActiveSlotState;
+            WeaponSpec spec = CurrentSpec;
+            if (slot == null || slot.Mag >= spec.MagazineSize || slot.Reserve <= 0) return;
+
+            _isReloading = true;
+            _isAds = false;
+            _reloadEndTime = Time.time + spec.ReloadDuration;
+            ProceduralAudio.Instance?.PlayReload();
+        }
+
+        private void CompleteReload()
+        {
+            _isReloading = false;
+            WeaponSlotState slot = ActiveSlotState;
+            WeaponSpec spec = CurrentSpec;
+            if (slot == null) return;
+
+            int needed = spec.MagazineSize - slot.Mag;
+            int transfer = Mathf.Min(needed, slot.Reserve);
+            slot.Mag += transfer;
+            slot.Reserve -= transfer;
+        }
+
+        private void FireActiveWeapon()
+        {
+            WeaponSlotState slot = ActiveSlotState;
+            WeaponSpec spec = CurrentSpec;
+            if (slot == null) return;
+
+            if (slot.Mag <= 0)
+            {
+                _nextFireTime = Time.time + 0.25f;
+                ProceduralAudio.Instance?.PlayEmpty();
+                TryStartReload();
+                return;
+            }
+
+            slot.Mag--;
+            _nextFireTime = Time.time + spec.FireInterval;
+
+            ProceduralAudio.Instance?.PlayWeaponFire(spec.Id, transform.position, true);
+            _recoilPitch = Mathf.Min(_recoilPitch + spec.RecoilPitch * (_isAds ? 0.8f : 1f), 10f);
+            _recoilYaw += Random.Range(-spec.RecoilYaw, spec.RecoilYaw);
+            _gunKickZ = -0.068f;
+            _gunKickRot = _isAds ? -4.5f : -8f;
+            _muzzleFlashTimer = 0.045f;
+            if (_muzzleFlashSphere != null) _muzzleFlashSphere.SetActive(true);
+
+            float spread = spec.BaseSpread * (_isAds ? spec.AdsSpreadMultiplier : 1f);
+            spread += CurrentSpreadFactor * (_isAds ? 0.0025f : 0.012f);
+
+            Vector3 origin = _cam.transform.position;
+            Vector3 forward = _cam.transform.forward;
+            Vector3 shotDir = spec.PelletsPerShot == 1 ? ApplySpread(forward, spread) : forward;
+
+            if (UdpNetworkManager.Instance != null && UdpNetworkManager.Instance.Role == NetworkRole.Client)
+            {
+                UdpNetworkManager.Instance.SendClientFire(spec.Id, origin, shotDir, _isAds);
+                SpawnPredictiveTracers(spec, origin, shotDir);
+            }
+            else if (GameManager.Instance != null)
+            {
+                GameManager.Instance.ServerProcessShot(_avatar.PlayerId, spec.Id, origin, shotDir, _isAds, 0.0);
+            }
+
+            if (slot.Mag == 0 && slot.Reserve > 0)
+            {
+                TryStartReload();
+            }
+        }
+
+        private void SpawnPredictiveTracers(WeaponSpec spec, Vector3 origin, Vector3 baseDir)
+        {
+            Vector3 muzzleStart = ViewmodelMuzzleWorldPos;
+            int count = spec.PelletsPerShot;
+            for (int i = 0; i < count; i++)
+            {
+                Vector3 dir = count == 1 ? baseDir : ApplySpread(baseDir, spec.BaseSpread * (_isAds ? spec.AdsSpreadMultiplier : 1f));
+                Vector3 end = origin + dir * spec.MaxRange;
+                if (Physics.Raycast(origin, dir, out RaycastHit hit, spec.MaxRange, ~0, QueryTriggerInteraction.Ignore))
+                {
+                    end = hit.point;
+                    Hitbox hb = hit.collider.GetComponent<Hitbox>();
+                    SpawnImpactSparks(hit.point, hit.normal, hb != null && hb.IsHeadshot, hb != null);
+                }
+                SpawnTracer(muzzleStart, end, spec.AccentColor);
+            }
+        }
+
+        private void UpdateCameraAndViewmodel(bool canControl)
+        {
+            WeaponSpec spec = CurrentSpec;
+            float baseFov = GameSettings.FieldOfView + (_isSprinting ? 4.5f : 0f);
+            float targetFov = _isAds ? spec.AdsFov : baseFov;
+            _cam.fieldOfView = Mathf.Lerp(_cam.fieldOfView, targetFov, 15f * Time.deltaTime);
+
+            if (_muzzleFlashTimer > 0f)
+            {
+                _muzzleFlashTimer -= Time.deltaTime;
+                if (_muzzleFlashTimer <= 0f && _muzzleFlashSphere != null)
+                    _muzzleFlashSphere.SetActive(false);
+            }
+
+            if (_viewmodelRoot != null)
+            {
+                bool hideForScope = IsSniperScoped;
+                if (_viewmodelGun != null && _viewmodelGun.activeSelf == hideForScope)
+                    _viewmodelGun.SetActive(!hideForScope);
+
+                float flatSpeed = canControl ? new Vector2(_velocity.x, _velocity.z).magnitude : 0f;
+                if (flatSpeed > 0.4f && _cc.isGrounded)
+                    _bobPhase += Time.deltaTime * (flatSpeed * (_isSprinting ? 1.7f : 1.35f));
+
+                float bobScale = _isAds ? 0.12f : 1.0f;
+                float bobX = Mathf.Cos(_bobPhase) * 0.008f * CurrentSpreadFactor * bobScale;
+                float bobY = Mathf.Abs(Mathf.Sin(_bobPhase)) * -0.010f * CurrentSpreadFactor * bobScale;
+
+                Vector3 hipOffset = new Vector3(0.24f, -0.22f, 0.44f);
+                if (_isSprinting) hipOffset += new Vector3(-0.04f, -0.03f, -0.03f);
+
+                // Calibrate SightPoint to lie directly on the camera center ray (0, 0, eyeDist)
+                Vector3 adsOffset = new Vector3(0.0f, -0.155f, 0.36f);
+                if (_viewmodelSight != null)
+                {
+                    Vector3 s = _viewmodelSight.localPosition;
+                    float eyeDist = spec.Id == WeaponId.Pistol ? 0.40f : 0.24f;
+                    adsOffset = new Vector3(-s.x, -s.y, eyeDist - s.z);
+                }
+
+                Vector3 targetPos = (_isAds ? adsOffset : hipOffset) + new Vector3(bobX, bobY, _gunKickZ);
+                if (_isReloading) targetPos += new Vector3(0.04f, -0.14f, 0f);
+
+                _viewmodelRoot.localPosition = Vector3.Lerp(_viewmodelRoot.localPosition, targetPos, 20f * Time.deltaTime);
+
+                float sprintYaw = _isSprinting ? -14f : 0f;
+                Quaternion targetRot = Quaternion.Euler(_gunKickRot + (_isReloading ? 34f : 0f), _isReloading ? -18f : sprintYaw, 0f);
+                _viewmodelRoot.localRotation = Quaternion.Slerp(_viewmodelRoot.localRotation, targetRot, 18f * Time.deltaTime);
+
+                _gunKickZ = Mathf.MoveTowards(_gunKickZ, 0f, 0.45f * Time.deltaTime);
+                _gunKickRot = Mathf.MoveTowards(_gunKickRot, 0f, 55f * Time.deltaTime);
+            }
+        }
+
+        private void SyncLocalAvatarAndNetwork()
+        {
+            _avatar.SetPoseImmediate(transform.position, _yaw, _pitch, _isCrouching);
+            _avatar.SetEquippedWeapon(CurrentSpec.Id);
+
+            if (UdpNetworkManager.Instance != null && UdpNetworkManager.Instance.Role == NetworkRole.Client)
+            {
+                _netSendTimer += Time.deltaTime;
+                if (_netSendTimer >= 1f / 30f)
+                {
+                    _netSendTimer = 0f;
+                    UdpNetworkManager.Instance.SendClientState(
+                        transform.position,
+                        _yaw,
+                        _pitch,
+                        CurrentSpec.Id,
+                        _isCrouching);
+                }
+            }
+        }
+
+        private void RebuildViewmodel()
+        {
+            if (_viewmodelGun != null) Destroy(_viewmodelGun);
+            WeaponId id = CurrentSpec.Id;
+            _viewmodelGun = WeaponModelBuilder.BuildModel(id, false, out _viewmodelMuzzle, out _viewmodelSight);
+            _viewmodelGun.transform.SetParent(_viewmodelRoot, false);
+
+            foreach (Renderer r in _viewmodelGun.GetComponentsInChildren<Renderer>())
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+            _muzzleFlashSphere = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            _muzzleFlashSphere.name = "MuzzleFlash";
+            _muzzleFlashSphere.transform.SetParent(_viewmodelMuzzle, false);
+            _muzzleFlashSphere.transform.localScale = Vector3.one * 0.14f;
+            _muzzleFlashSphere.GetComponent<Renderer>().sharedMaterial = MaterialLibrary.GetUnlit("VFX_MuzzleFlash", new Color(1f, 0.85f, 0.35f));
+            Destroy(_muzzleFlashSphere.GetComponent<Collider>());
+            _muzzleFlashSphere.SetActive(false);
+        }
+
+        public static Vector3 ApplySpread(Vector3 dir, float spread)
+        {
+            if (spread <= 0.0001f) return dir.normalized;
+            Vector2 rnd = Random.insideUnitCircle * spread;
+            Quaternion q = Quaternion.LookRotation(dir);
+            return (q * new Vector3(rnd.x, rnd.y, 1f)).normalized;
+        }
+
+        public static void SpawnTracer(Vector3 start, Vector3 end, Color color)
+        {
+            var go = new GameObject("BulletTracer");
+            var lr = go.AddComponent<LineRenderer>();
+            lr.positionCount = 2;
+            lr.SetPosition(0, start);
+            lr.SetPosition(1, end);
+            lr.startWidth = 0.022f;
+            lr.endWidth = 0.010f;
+            lr.useWorldSpace = true;
+            lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            lr.receiveShadows = false;
+            lr.sharedMaterial = MaterialLibrary.GetUnlit("VFX_Tracer_" + ColorUtility.ToHtmlStringRGB(color), color);
+            go.AddComponent<AutoFadeTracer>();
+        }
+
+        public static void SpawnImpactSparks(Vector3 pos, Vector3 normal, bool isHeadshot, bool isPlayerHit)
+        {
+            Color sparkColor = isHeadshot
+                ? new Color(1f, 0.82f, 0.15f)
+                : (isPlayerHit ? new Color(1f, 0.28f, 0.20f) : new Color(0.95f, 0.78f, 0.45f));
+
+            int count = isHeadshot ? 8 : (isPlayerHit ? 6 : 4);
+            Material mat = MaterialLibrary.GetUnlit("VFX_Spark_" + ColorUtility.ToHtmlStringRGB(sparkColor), sparkColor);
+
+            for (int i = 0; i < count; i++)
+            {
+                GameObject p = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                p.name = "ImpactSpark";
+                Destroy(p.GetComponent<Collider>());
+                p.transform.position = pos + normal * 0.03f;
+                p.transform.localScale = Vector3.one * (isHeadshot ? 0.075f : 0.05f);
+                p.GetComponent<Renderer>().sharedMaterial = mat;
+
+                var spark = p.AddComponent<AutoSparkParticle>();
+                Vector3 rnd = Random.insideUnitSphere;
+                spark.Velocity = (normal * 2.2f + rnd * 2.4f) * (isHeadshot ? 1.35f : 1f);
+            }
+        }
+
+        private sealed class AutoFadeTracer : MonoBehaviour
+        {
+            private float _life = 0.085f;
+            private LineRenderer _lr;
+
+            private void Awake() => _lr = GetComponent<LineRenderer>();
+
+            private void Update()
+            {
+                _life -= Time.deltaTime;
+                if (_life <= 0f)
+                {
+                    Destroy(gameObject);
+                    return;
+                }
+                if (_lr != null)
+                {
+                    float w = 0.022f * (_life / 0.085f);
+                    _lr.startWidth = w;
+                    _lr.endWidth = w * 0.4f;
+                }
+            }
+        }
+
+        private sealed class AutoSparkParticle : MonoBehaviour
+        {
+            public Vector3 Velocity;
+            private float _life = 0.24f;
+
+            private void Update()
+            {
+                _life -= Time.deltaTime;
+                if (_life <= 0f)
+                {
+                    Destroy(gameObject);
+                    return;
+                }
+                Velocity.y -= 9.8f * Time.deltaTime;
+                transform.position += Velocity * Time.deltaTime;
+                transform.localScale *= 0.94f;
+            }
+        }
+    }
+}
