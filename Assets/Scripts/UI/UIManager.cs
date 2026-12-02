@@ -66,6 +66,7 @@ namespace IronSight.UI
         private GameObject _settingsPanel;
         private GameObject _guidePanel;
         private GameObject _hudPanel;
+        private GameObject _connectingPanel;
         private GameObject _pausePanel;
         private GameObject _scoreboardPanel;
         private GameObject _matchOverPanel;
@@ -82,6 +83,10 @@ namespace IronSight.UI
         private InputField _hostPortInput;
         private InputField _joinIpInput;
         private InputField _joinPortInput;
+        private InputField _joinLocalPortInput;
+        private Text _joinStunInfoText;
+        private Text _connectingStatusText;
+        private Text _connectingStunText;
         private Text _menuStatusText;
 
         private readonly Button[] _soloModeBtns = new Button[4];
@@ -229,6 +234,7 @@ namespace IronSight.UI
             BuildSettingsModal();
             BuildGuideModal();
             BuildHud();
+            BuildConnectingModal();
             BuildPausePanel();
             BuildScoreboardPanel();
             BuildMatchOverPanel();
@@ -536,19 +542,24 @@ namespace IronSight.UI
             _joinTabBody = CreateCleanVerticalTab(parent, "JoinTab");
 
             Text desc = UiStyleFactory.CreateText(_joinTabBody.transform, _font, "JoinDesc",
-                "Connect directly via Public IP, LAN IP, or Domain Name.", 15, FontStyle.Normal, AccentCyan,
+                "Same Wi-Fi/LAN -> enter Host LAN IP (192.168...). Online -> exchange STUN IP:Port & PUNCH NAT (or Radmin VPN).", 13, FontStyle.Normal, AccentCyan,
                 Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, TextAnchor.MiddleLeft);
             desc.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
 
             GameObject ipRow = CreateSettingsRow(_joinTabBody.transform, "JoinIpRow", "HOST IP / DOMAIN", out _);
             _joinIpInput = UiStyleFactory.CreateModernInput(ipRow.transform, _font, "JoinIp",
-                GameSettings.LastHostIp, "127.0.0.1",
+                GameSettings.LastHostIp, "Host IP or IP:Port",
                 new Vector2(0.42f, 0.08f), new Vector2(0.98f, 0.92f), Vector2.zero, Vector2.zero);
 
-            GameObject portRow = CreateSettingsRow(_joinTabBody.transform, "JoinPortRow", "UDP PORT", out _);
+            GameObject portRow = CreateSettingsRow(_joinTabBody.transform, "JoinPortRow", "HOST UDP PORT", out _);
             _joinPortInput = UiStyleFactory.CreateModernInput(portRow.transform, _font, "JoinPort",
                 GameSettings.LastPort.ToString(), "7777",
-                new Vector2(0.42f, 0.08f), new Vector2(0.98f, 0.92f), Vector2.zero, Vector2.zero);
+                new Vector2(0.42f, 0.08f), new Vector2(0.65f, 0.92f), Vector2.zero, Vector2.zero);
+            UiStyleFactory.CreateText(portRow.transform, _font, "LocPLbl", "MY LOCAL PORT:", 13, FontStyle.Bold, AccentCyan,
+                new Vector2(0.66f, 0f), new Vector2(0.84f, 1f), Vector2.zero, Vector2.zero, TextAnchor.MiddleRight);
+            _joinLocalPortInput = UiStyleFactory.CreateModernInput(portRow.transform, _font, "JoinLocalPort",
+                "7778", "7778",
+                new Vector2(0.85f, 0.08f), new Vector2(0.98f, 0.92f), Vector2.zero, Vector2.zero);
 
             GameObject teamRow = CreateSettingsRow(_joinTabBody.transform, "JoinTeamRow", "TEAM (IF TEAM MODE)", out _);
             _joinTeamBtn = UiStyleFactory.CreateModernButton(teamRow.transform, _font, "JoinTeamBtn", "RED TEAM",
@@ -561,6 +572,39 @@ namespace IronSight.UI
                 }, 15, true);
             _joinTeamBtnText = _joinTeamBtn.GetComponentInChildren<Text>();
 
+            // Client NAT / STUN Diagnostic card right inside Join tab
+            GameObject natCard = UiStyleFactory.CreateCard(_joinTabBody.transform, "JoinNatCard",
+                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero,
+                new Color(0.07f, 0.095f, 0.145f, 0.96f), BorderSubtle);
+            natCard.AddComponent<LayoutElement>().preferredHeight = 76f;
+
+            _joinStunInfoText = UiStyleFactory.CreateText(natCard.transform, _font, "JoinStunTxt",
+                "Click CHECK STUN to see your Public IP:Port before connecting.", 13, FontStyle.Bold, Color.white,
+                new Vector2(0f, 0f), new Vector2(0.66f, 1f), new Vector2(12f, 6f), new Vector2(-6f, -6f), TextAnchor.MiddleLeft);
+
+            UiStyleFactory.CreateModernButton(natCard.transform, _font, "BtnProbeClientStun", "CHECK STUN",
+                BtnNeutralBg, AccentCyan, new Vector2(0.67f, 0.52f), new Vector2(0.98f, 0.90f), Vector2.zero, Vector2.zero,
+                () =>
+                {
+                    ProceduralAudio.Instance?.PlayUiClick();
+                    int locPort = int.TryParse(_joinLocalPortInput.text, out int p) ? p : 7778;
+                    if (!UdpNetworkManager.Instance.PrepareClientPreBind(locPort, out string err))
+                        ShowConnectionStatus(err, true);
+                    RefreshJoinNatInfo();
+                }, 13);
+
+            UiStyleFactory.CreateModernButton(natCard.transform, _font, "BtnCopyClientStun", "COPY MY STUN",
+                BtnNeutralBg, AccentAmber, new Vector2(0.67f, 0.10f), new Vector2(0.98f, 0.48f), Vector2.zero, Vector2.zero,
+                () =>
+                {
+                    ProceduralAudio.Instance?.PlayUiClick();
+                    if (UdpNetworkManager.Instance != null)
+                    {
+                        GUIUtility.systemCopyBuffer = UdpNetworkManager.Instance.PublicEndPointText;
+                        ShowConnectionStatus("Copied your STUN IP:Port -> " + UdpNetworkManager.Instance.PublicEndPointText, false);
+                    }
+                }, 13);
+
             var spacer = new GameObject("Spacer");
             spacer.transform.SetParent(_joinTabBody.transform, false);
             spacer.AddComponent<LayoutElement>().flexibleHeight = 1f;
@@ -568,7 +612,26 @@ namespace IronSight.UI
             Button connectBtn = UiStyleFactory.CreateModernButton(_joinTabBody.transform, _font, "StartJoin", "CONNECT TO SERVER",
                 new Color(0.14f, 0.66f, 0.34f, 1f), AccentGreen, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero,
                 OnJoinClicked, 18, true);
-            connectBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 56f;
+            connectBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 52f;
+        }
+
+        private void RefreshJoinNatInfo()
+        {
+            if (_joinStunInfoText == null || UdpNetworkManager.Instance == null) return;
+            UdpNetworkManager net = UdpNetworkManager.Instance;
+            if (net.Role == NetworkRole.Client)
+            {
+                string natCol = net.IsSymmetricNat ? "#FF5252" : "#38DE75";
+                _joinStunInfoText.text =
+                    $"<color=#2ED6F5>YOUR STUN:</color> {net.PublicEndPointText}  (Local :{net.BoundPort})\n" +
+                    $"<color={natCol}>{net.NatTypeText}</color>";
+            }
+            else
+            {
+                _joinStunInfoText.text =
+                    "Online Hole Punch needs BOTH players' STUN IP:Port!\n" +
+                    "Click CHECK STUN, send your STUN to Host (for ESC -> PUNCH NAT), then CONNECT.";
+            }
         }
 
         private GameObject CreateCleanVerticalTab(Transform parent, string name)
@@ -707,8 +770,9 @@ namespace IronSight.UI
                 return;
             }
 
+            int localBindPort = (_joinLocalPortInput != null && int.TryParse(_joinLocalPortInput.text, out int lp)) ? lp : 7778;
             ShowConnectionStatus("Connecting to UDP server...", false);
-            if (!GameManager.Instance.StartClientConnect(_joinIpInput.text, port, _joinTeam, out string err))
+            if (!GameManager.Instance.StartClientConnect(_joinIpInput.text, port, _joinTeam, out string err, localBindPort))
             {
                 ShowConnectionStatus(err, true);
             }
@@ -1387,6 +1451,56 @@ namespace IronSight.UI
             _hudPanel.SetActive(false);
         }
 
+        // --- CONNECTING OVERLAY MODAL ---
+
+        private void BuildConnectingModal()
+        {
+            _connectingPanel = UiStyleFactory.CreateFlatPanel(_canvas.transform, "ConnectingModal",
+                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, new Color(0.02f, 0.03f, 0.05f, 0.85f));
+            GameObject card = UiStyleFactory.CreateCard(_connectingPanel.transform, "ConnectingCard",
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(-360f, -210f), new Vector2(360f, 210f), CardBg, AccentCyan);
+
+            UiStyleFactory.CreateText(card.transform, _font, "ConnTitle", "CONNECTING VIA UDP...", 28, FontStyle.Bold, AccentAmber,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -64f), new Vector2(-24f, -16f), TextAnchor.MiddleCenter);
+
+            _connectingStatusText = UiStyleFactory.CreateText(card.transform, _font, "ConnStatus", "", 17, FontStyle.Bold, Color.white,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -148f), new Vector2(-24f, -68f), TextAnchor.MiddleCenter);
+
+            _connectingStunText = UiStyleFactory.CreateText(card.transform, _font, "ConnStun", "", 15, FontStyle.Bold, AccentCyan,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -255f), new Vector2(-24f, -152f), TextAnchor.MiddleCenter);
+
+            UiStyleFactory.CreateModernButton(card.transform, _font, "ConnCopyStun", "COPY MY STUN IP:PORT",
+                BtnNeutralBg, AccentAmber, new Vector2(0.06f, 0f), new Vector2(0.52f, 0f), new Vector2(0f, 88f), new Vector2(-6f, 138f),
+                () =>
+                {
+                    ProceduralAudio.Instance?.PlayUiClick();
+                    if (UdpNetworkManager.Instance != null)
+                        GUIUtility.systemCopyBuffer = UdpNetworkManager.Instance.PublicEndPointText;
+                }, 14);
+
+            UiStyleFactory.CreateModernButton(card.transform, _font, "ConnPunch", "RESEND HOLE PUNCH",
+                BtnNeutralBg, AccentCyan, new Vector2(0.52f, 0f), new Vector2(0.94f, 0f), new Vector2(6f, 88f), new Vector2(0f, 138f),
+                () =>
+                {
+                    ProceduralAudio.Instance?.PlayUiClick();
+                    var net = UdpNetworkManager.Instance;
+                    if (net != null && !string.IsNullOrEmpty(net.TargetHostDisplay))
+                        net.SendPunchPacket(net.TargetHostDisplay, out _);
+                }, 14);
+
+            UiStyleFactory.CreateModernButton(card.transform, _font, "ConnCancel", "CANCEL",
+                new Color(0.30f, 0.12f, 0.14f, 1f), AccentRed,
+                new Vector2(0.24f, 0f), new Vector2(0.76f, 0f), new Vector2(0f, 22f), new Vector2(0f, 74f),
+                () =>
+                {
+                    ProceduralAudio.Instance?.PlayUiClick();
+                    GameManager.Instance?.CancelConnecting();
+                }, 16, true);
+
+            _connectingPanel.SetActive(false);
+        }
+
         // --- PAUSE PANEL ---
 
         private void BuildPausePanel()
@@ -1410,21 +1524,32 @@ namespace IronSight.UI
                 Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, TextAnchor.MiddleCenter);
             title.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
 
-            _pauseNetInfoText = UiStyleFactory.CreateText(stack.transform, _font, "NetInfo", "", 14, FontStyle.Normal, AccentCyan,
+            _pauseNetInfoText = UiStyleFactory.CreateText(stack.transform, _font, "NetInfo", "", 13, FontStyle.Bold, AccentCyan,
                 Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, TextAnchor.MiddleCenter);
-            _pauseNetInfoText.gameObject.AddComponent<LayoutElement>().preferredHeight = 56f;
+            _pauseNetInfoText.gameObject.AddComponent<LayoutElement>().preferredHeight = 76f;
 
             _pauseNatRow = UiStyleFactory.CreateFlatPanel(stack.transform, "NatRow", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, Color.clear);
             _pauseNatRow.AddComponent<LayoutElement>().preferredHeight = 42f;
             _punchPeerInput = UiStyleFactory.CreateModernInput(_pauseNatRow.transform, _font, "PunchPeerIp", "", "Peer Public IP:Port",
-                new Vector2(0f, 0f), new Vector2(0.65f, 1f), Vector2.zero, new Vector2(-6f, 0f));
+                new Vector2(0f, 0f), new Vector2(0.50f, 1f), Vector2.zero, new Vector2(-4f, 0f));
             UiStyleFactory.CreateModernButton(_pauseNatRow.transform, _font, "BtnPunch", "PUNCH NAT",
-                BtnNeutralBg, AccentCyan, new Vector2(0.65f, 0f), new Vector2(1f, 1f), new Vector2(6f, 0f), Vector2.zero,
+                BtnNeutralBg, AccentCyan, new Vector2(0.50f, 0f), new Vector2(0.76f, 1f), new Vector2(4f, 0f), new Vector2(-4f, 0f),
                 () =>
                 {
                     UdpNetworkManager.Instance.SendPunchPacket(_punchPeerInput.text, out string st);
                     _punchStatusText.text = st;
-                }, 14);
+                }, 13);
+            UiStyleFactory.CreateModernButton(_pauseNatRow.transform, _font, "BtnCopyMyStun", "COPY STUN",
+                BtnNeutralBg, AccentAmber, new Vector2(0.76f, 0f), new Vector2(1f, 1f), new Vector2(4f, 0f), Vector2.zero,
+                () =>
+                {
+                    ProceduralAudio.Instance?.PlayUiClick();
+                    if (UdpNetworkManager.Instance != null)
+                    {
+                        GUIUtility.systemCopyBuffer = UdpNetworkManager.Instance.PublicEndPointText;
+                        _punchStatusText.text = "Copied STUN -> " + UdpNetworkManager.Instance.PublicEndPointText;
+                    }
+                }, 12);
 
             _punchStatusText = UiStyleFactory.CreateText(stack.transform, _font, "PunchSt", "", 13, FontStyle.Normal, Color.white,
                 Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, TextAnchor.MiddleCenter);
@@ -1482,15 +1607,17 @@ namespace IronSight.UI
 
             if (net.Role == NetworkRole.Host)
             {
+                string natCol = net.IsSymmetricNat ? "#FF5252" : "#38DE75";
                 _pauseNetInfoText.text =
-                    $"HOSTING UDP :{net.BoundPort}  |  Players: {GameManager.Instance.AllAvatars.Count}\n" +
-                    $"LAN: {net.LocalLanIp}:{net.BoundPort}  |  STUN: {net.PublicEndPointText}";
+                    $"HOSTING UDP :{net.BoundPort}  |  Players: {GameManager.Instance.AllAvatars.Count}  |  LAN: {net.LocalLanIp}:{net.BoundPort}\n" +
+                    $"STUN Public: <color=#FFB830>{net.PublicEndPointText}</color>  |  {net.UpnpStatusText}\n" +
+                    $"<color={natCol}>{net.NatTypeText}</color>";
             }
             else if (net.Role == NetworkRole.Client)
             {
                 _pauseNetInfoText.text =
                     $"CONNECTED VIA UDP  |  Ping: {net.CurrentPingMs} ms\n" +
-                    $"STUN Endpoint: {net.PublicEndPointText}";
+                    $"Your STUN: {net.PublicEndPointText}  |  {net.NatTypeText}";
             }
             else
             {
@@ -1575,10 +1702,12 @@ namespace IronSight.UI
             if (GameManager.Instance == null) return;
 
             MatchPhase phase = GameManager.Instance.Phase;
-            bool inMenu = phase == MatchPhase.Menu || phase == MatchPhase.Connecting;
+            bool inMenu = phase == MatchPhase.Menu;
+            bool isConnecting = phase == MatchPhase.Connecting;
             bool inGame = phase == MatchPhase.Playing || phase == MatchPhase.Paused;
 
             _mainMenuPanel.SetActive(inMenu && !_settingsOpen && !_guideOpen && !_shopOpen);
+            if (_connectingPanel != null) _connectingPanel.SetActive(isConnecting);
             _hudPanel.SetActive(inGame);
             _pausePanel.SetActive(phase == MatchPhase.Paused && !_settingsOpen && !_guideOpen && !_shopOpen);
             _matchOverPanel.SetActive(phase == MatchPhase.MatchOver);
@@ -1593,6 +1722,20 @@ namespace IronSight.UI
             {
                 EconomyManager.EnsureLoaded();
                 _menuCoinsText.text = $"COINS: {EconomyManager.Coins} $";
+                RefreshJoinNatInfo();
+            }
+
+            if (isConnecting && UdpNetworkManager.Instance != null)
+            {
+                UdpNetworkManager net = UdpNetworkManager.Instance;
+                _connectingStatusText.text =
+                    $"Target Host: <color=#FFB830>{net.TargetHostDisplay}</color>\n" +
+                    $"Sending handshake + hole-punch packets ({net.ConnectAttemptCount} / {UdpNetworkManager.MaxConnectAttemptCount})...";
+                string natCol = net.IsSymmetricNat ? "#FF5252" : "#38DE75";
+                _connectingStunText.text =
+                    $"YOUR STUN IP:PORT: <color=#FFFFFF>{net.PublicEndPointText}</color>  (Local :{net.BoundPort})\n" +
+                    $"<color={natCol}>{net.NatTypeText}</color>\n" +
+                    $"<color=#B8C8D8><size=13>Tell the Host your STUN IP:Port so they can click ESC -> PUNCH NAT!</size></color>";
             }
 
             if (phase == MatchPhase.Paused)

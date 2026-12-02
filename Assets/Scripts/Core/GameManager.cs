@@ -262,6 +262,15 @@ namespace IronSight.Core
             return true;
         }
 
+        public void CancelConnecting()
+        {
+            if (Phase != MatchPhase.Connecting) return;
+            UdpNetworkManager.Instance?.CancelConnecting(true);
+            Phase = MatchPhase.Menu;
+            SetCursorLocked(false);
+            PositionCameraForMenu();
+        }
+
         private static int ResolveTargetKills(MatchMode mode, int requested)
         {
             if (mode == MatchMode.GunGame) return WeaponDatabase.GunGameOrder.Length;

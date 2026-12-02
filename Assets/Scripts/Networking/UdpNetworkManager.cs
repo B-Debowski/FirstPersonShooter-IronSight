@@ -74,14 +74,20 @@ namespace IronSight.Networking
         private const int MaxReliableAttempts = 14;
         private const double PeerTimeoutSeconds = 10.0;
         private const double PingIntervalSeconds = 1.0;
+        public const int MaxConnectAttemptCount = 45;
 
         public NetworkRole Role { get; private set; } = NetworkRole.None;
         public byte LocalPlayerId { get; private set; } = 1;
         public int BoundPort { get; private set; } = 7777;
         public string LocalLanIp { get; private set; } = "127.0.0.1";
-        public string PublicEndPointText { get; private set; } = "Detecting...";
+        public string PublicEndPointText { get; private set; } = "Not bound";
+        public string NatTypeText { get; private set; } = "Open Host or Check STUN first";
+        public bool IsSymmetricNat { get; private set; }
         public string UpnpStatusText { get; private set; } = "";
         public bool IsConnectedToHost { get; private set; }
+        public bool IsConnecting => Role == NetworkRole.Client && _isConnecting && !IsConnectedToHost;
+        public int ConnectAttemptCount => _connectAttempts;
+        public string TargetHostDisplay => _hostEndPoint != null ? _hostEndPoint.ToString() : "";
         public ushort CurrentPingMs { get; private set; }
         public string LastStatusMessage { get; private set; } = "";
 
@@ -95,11 +101,16 @@ namespace IronSight.Networking
         private readonly Dictionary<uint, PendingReliable> _pendingReliable = new Dictionary<uint, PendingReliable>();
         private readonly HashSet<string> _receivedReliableKeys = new HashSet<string>();
         private readonly Queue<string> _receivedReliableOrder = new Queue<string>();
+        private readonly Dictionary<string, IPEndPoint> _stunObservedByServer = new Dictionary<string, IPEndPoint>();
+        private readonly Dictionary<string, (IPEndPoint ep, double expiresAt)> _punchTargets = new Dictionary<string, (IPEndPoint, double)>();
 
         private IPEndPoint _hostEndPoint;
+        private bool _isConnecting;
         private double _hostLastHeardTime;
         private double _nextPingTime;
         private double _nextConnectRetryTime;
+        private double _nextPunchPulseTime;
+        private double _nextStunKeepaliveTime;
         private int _connectAttempts;
         private string _pendingClientName;
         private byte _pendingPreferredTeam;
@@ -171,6 +182,28 @@ namespace IronSight.Networking
             LastStatusMessage = "Solo Practice";
         }
 
+        private void OpenAndBindSocket(int bindPort)
+        {
+            _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            _socket.ReceiveBufferSize = 1024 * 512;
+            _socket.SendBufferSize = 1024 * 512;
+            // Disable Windows ICMP Port Unreachable SocketException (SIO_UDP_CONNRESET)
+            try
+            {
+                const int SIO_UDP_CONNRESET = -1744830452;
+                _socket.IOControl((IOControlCode)SIO_UDP_CONNRESET, new byte[] { 0, 0, 0, 0 }, null);
+            }
+            catch { /* Non-Windows or unsupported */ }
+
+            _socket.Bind(new IPEndPoint(IPAddress.Any, bindPort));
+            BoundPort = ((IPEndPoint)_socket.LocalEndPoint).Port;
+            _stunObservedByServer.Clear();
+            IsSymmetricNat = false;
+            PublicEndPointText = "Probing STUN...";
+            NatTypeText = "Probing STUN servers...";
+            _nextStunKeepaliveTime = Time.realtimeSinceStartupAsDouble + 12.0;
+        }
+
         public bool StartHost(int port, out string error)
         {
             Shutdown();
@@ -184,25 +217,13 @@ namespace IronSight.Networking
 
             try
             {
-                _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-                _socket.ReceiveBufferSize = 1024 * 512;
-                _socket.SendBufferSize = 1024 * 512;
-                // Disable Windows ICMP Port Unreachable SocketException (SIO_UDP_CONNRESET)
-                try
-                {
-                    const int SIO_UDP_CONNRESET = -1744830452;
-                    _socket.IOControl((IOControlCode)SIO_UDP_CONNRESET, new byte[] { 0, 0, 0, 0 }, null);
-                }
-                catch { /* Non-Windows or unsupported */ }
-
-                _socket.Bind(new IPEndPoint(IPAddress.Any, port));
-                BoundPort = ((IPEndPoint)_socket.LocalEndPoint).Port;
+                OpenAndBindSocket(port);
                 Role = NetworkRole.Host;
                 LocalPlayerId = 1;
                 IsConnectedToHost = true;
+                _isConnecting = false;
                 _nextAssignablePlayerId = 2;
                 LocalLanIp = NatHelper.GetLocalLanIp();
-                PublicEndPointText = "Probing STUN...";
                 UpnpStatusText = "Attempting UPnP port map...";
                 LastStatusMessage = $"Hosting UDP on {LocalLanIp}:{BoundPort}";
 
@@ -219,9 +240,52 @@ namespace IronSight.Networking
             }
         }
 
+        /// <summary>
+        /// Pre-binds a Client UDP socket on the Join screen so the player can discover their own
+        /// Public STUN IP:Port and NAT type BEFORE starting the connection handshake.
+        /// </summary>
+        public bool PrepareClientPreBind(int localBindPort, out string error)
+        {
+            error = null;
+            if (Role == NetworkRole.Client && _socket != null && !IsConnectedToHost && !_isConnecting)
+            {
+                if (localBindPort <= 0 || localBindPort == BoundPort)
+                {
+                    ProbeStunOnActiveSocket();
+                    return true;
+                }
+            }
+
+            Shutdown();
+            try
+            {
+                try
+                {
+                    OpenAndBindSocket(Mathf.Clamp(localBindPort, 0, 65535));
+                }
+                catch
+                {
+                    OpenAndBindSocket(0);
+                }
+                Role = NetworkRole.Client;
+                IsConnectedToHost = false;
+                _isConnecting = false;
+                LocalLanIp = NatHelper.GetLocalLanIp();
+                LastStatusMessage = $"Client UDP socket bound on local :{BoundPort}";
+                StartReceiveThread();
+                ProbeStunOnActiveSocket();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "Failed to bind local client UDP port: " + ex.Message;
+                Shutdown();
+                return false;
+            }
+        }
+
         public bool StartClient(string hostAddress, int port, string playerName, out string error, int localBindPort = 0, byte preferredTeam = 0)
         {
-            Shutdown();
             error = null;
 
             if (!NatHelper.TryResolveEndPoint(hostAddress, port, out IPEndPoint targetEp, out error))
@@ -229,34 +293,40 @@ namespace IronSight.Networking
                 return false;
             }
 
+            bool reusePreBound = Role == NetworkRole.Client && _socket != null && !IsConnectedToHost && !_isConnecting
+                && (localBindPort <= 0 || localBindPort == BoundPort);
+
             try
             {
-                _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-                _socket.ReceiveBufferSize = 1024 * 512;
-                _socket.SendBufferSize = 1024 * 512;
-                try
+                if (!reusePreBound)
                 {
-                    const int SIO_UDP_CONNRESET = -1744830452;
-                    _socket.IOControl((IOControlCode)SIO_UDP_CONNRESET, new byte[] { 0, 0, 0, 0 }, null);
+                    Shutdown();
+                    try
+                    {
+                        OpenAndBindSocket(Mathf.Clamp(localBindPort, 0, 65535));
+                    }
+                    catch
+                    {
+                        OpenAndBindSocket(0);
+                    }
+                    StartReceiveThread();
+                    ProbeStunOnActiveSocket();
                 }
-                catch { }
 
-                _socket.Bind(new IPEndPoint(IPAddress.Any, localBindPort));
-                BoundPort = ((IPEndPoint)_socket.LocalEndPoint).Port;
                 Role = NetworkRole.Client;
                 _hostEndPoint = targetEp;
                 _hostLastHeardTime = Time.realtimeSinceStartupAsDouble;
                 _pendingClientName = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName;
                 _pendingPreferredTeam = preferredTeam;
                 IsConnectedToHost = false;
+                _isConnecting = true;
                 _connectAttempts = 0;
                 _nextConnectRetryTime = 0;
                 _lastServerSnapshotTick = 0;
-                PublicEndPointText = "Probing STUN...";
+                _punchTargets[targetEp.ToString()] = (targetEp, Time.realtimeSinceStartupAsDouble + 30.0);
+                SendRaw(UdpPacket.BuildPunchHello(), targetEp);
                 LastStatusMessage = $"Connecting to {targetEp}...";
 
-                StartReceiveThread();
-                ProbeStunOnActiveSocket();
                 SendConnectRequest();
                 return true;
             }
@@ -268,15 +338,26 @@ namespace IronSight.Networking
             }
         }
 
+        public void CancelConnecting(bool keepPreBindSocket = true)
+        {
+            if (Role != NetworkRole.Client || IsConnectedToHost) return;
+            _isConnecting = false;
+            _connectAttempts = 0;
+            _hostEndPoint = null;
+            _pendingReliable.Clear();
+            if (!keepPreBindSocket) Shutdown();
+            else ProbeStunOnActiveSocket();
+        }
+
         /// <summary>
-        /// Opens a temporary or active hole-punch target so two NATed players can connect directly
-        /// over the internet without router port forwarding.
+        /// Registers a peer endpoint for continuous UDP hole-punch keepalive pulses (30s)
+        /// and fires an immediate burst so NAT routers open their UDP mapping.
         /// </summary>
         public bool SendPunchPacket(string ipAndPort, out string status)
         {
             if (_socket == null)
             {
-                status = "Start Host or Connect first so the UDP socket is open.";
+                status = "Open Host or Check STUN / Connect first so the UDP socket is bound.";
                 return false;
             }
 
@@ -286,10 +367,13 @@ namespace IronSight.Networking
                 return false;
             }
 
+            double now = Time.realtimeSinceStartupAsDouble;
+            _punchTargets[ep.ToString()] = (ep, now + 30.0);
             byte[] punch = UdpPacket.BuildPunchHello();
             SendRaw(punch, ep);
             SendRaw(punch, ep);
-            status = "Sent UDP hole-punch packets to " + ep;
+            SendRaw(punch, ep);
+            status = $"Punching {ep} (continuous 30s pulse active)";
             return true;
         }
 
@@ -333,12 +417,19 @@ namespace IronSight.Networking
             _pendingReliable.Clear();
             _receivedReliableKeys.Clear();
             _receivedReliableOrder.Clear();
+            _stunObservedByServer.Clear();
+            _punchTargets.Clear();
 
             Role = NetworkRole.None;
             IsConnectedToHost = false;
+            _isConnecting = false;
             _hostEndPoint = null;
             CurrentPingMs = 0;
+            _connectAttempts = 0;
             _lastServerSnapshotTick = 0;
+            PublicEndPointText = "Not bound";
+            NatTypeText = "Open Host or Check STUN first";
+            IsSymmetricNat = false;
         }
 
         private void StartReceiveThread()
@@ -404,16 +495,44 @@ namespace IronSight.Networking
             // Resend unacked reliable events
             UpdateReliableResends(now);
 
+            // Periodic hole-punch pulses to registered peer endpoints
+            if (_punchTargets.Count > 0 && now >= _nextPunchPulseTime)
+            {
+                _nextPunchPulseTime = now + 0.45;
+                byte[] punchPkt = UdpPacket.BuildPunchHello();
+                var expired = new List<string>();
+                foreach (var kv in _punchTargets)
+                {
+                    if (now >= kv.Value.expiresAt)
+                    {
+                        expired.Add(kv.Key);
+                        continue;
+                    }
+                    SendRaw(punchPkt, kv.Value.ep);
+                }
+                foreach (string k in expired) _punchTargets.Remove(k);
+            }
+
+            // Periodic STUN keepalive while hosting or waiting to connect so router keeps NAT pinhole open
+            if ((Role == NetworkRole.Host || (Role == NetworkRole.Client && !IsConnectedToHost)) && now >= _nextStunKeepaliveTime)
+            {
+                _nextStunKeepaliveTime = now + 12.0;
+                ProbeStunOnActiveSocket();
+            }
+
             if (Role == NetworkRole.Client)
             {
                 if (!IsConnectedToHost)
                 {
-                    if (now >= _nextConnectRetryTime)
+                    if (_isConnecting && now >= _nextConnectRetryTime)
                     {
-                        if (_connectAttempts >= 12)
+                        if (_connectAttempts >= MaxConnectAttemptCount)
                         {
-                            string msg = "Connection timed out. Check Host IP/Port or Firewall/NAT.";
-                            Shutdown();
+                            string msg = IsSymmetricNat
+                                ? "Timed out (Symmetric NAT/CGNAT detected — use UPnP/Port Forward or Radmin VPN / ZeroTier!)."
+                                : "Connection timed out. Use Host's LAN IP on same Wi-Fi, or exchange STUN IP:Port + PUNCH NAT online.";
+                            _isConnecting = false;
+                            _connectAttempts = 0;
                             OnDisconnected?.Invoke(msg);
                             return;
                         }
@@ -458,7 +577,30 @@ namespace IronSight.Networking
             // Check STUN Binding Response first (RFC 5389 responses arrive on the same socket)
             if (NatHelper.TryParseStunBindingResponse(raw.Data, raw.Length, out IPEndPoint stunMapped))
             {
+                _stunObservedByServer[raw.Sender.ToString()] = stunMapped;
                 PublicEndPointText = $"{stunMapped.Address}:{stunMapped.Port}";
+
+                if (_stunObservedByServer.Count >= 2)
+                {
+                    int firstPort = -1;
+                    bool diffPorts = false;
+                    string portSummary = "";
+                    foreach (IPEndPoint ep in _stunObservedByServer.Values)
+                    {
+                        if (firstPort == -1) firstPort = ep.Port;
+                        else if (ep.Port != firstPort) diffPorts = true;
+                        portSummary = string.IsNullOrEmpty(portSummary) ? ep.Port.ToString() : $"{portSummary}/{ep.Port}";
+                    }
+                    IsSymmetricNat = diffPorts;
+                    NatTypeText = diffPorts
+                        ? $"SYMMETRIC NAT (Ports {portSummary})! Direct STUN P2P blocked -> Use Port Forward / Radmin VPN / ZeroTier"
+                        : "Cone NAT (P2P & Hole Punch Ready!)";
+                }
+                else
+                {
+                    NatTypeText = "STUN Online (Checking NAT symmetry...)";
+                }
+
                 OnNatInfoUpdated?.Invoke();
                 return;
             }
@@ -477,7 +619,9 @@ namespace IronSight.Networking
 
                 if (type == PacketType.PunchHello)
                 {
-                    // NAT hole punch packet simply opens the stateful firewall mapping
+                    // Bidirectional UDP hole-punch: register sender & echo back so both NATs stay open
+                    _punchTargets[raw.Sender.ToString()] = (raw.Sender, now + 20.0);
+                    SendRaw(UdpPacket.BuildPunchHello(), raw.Sender);
                     return;
                 }
 
@@ -653,6 +797,7 @@ namespace IronSight.Networking
 
                     LocalPlayerId = assignedId;
                     IsConnectedToHost = true;
+                    _isConnecting = false;
                     _hostLastHeardTime = now;
                     LastStatusMessage = $"Connected to {sender}";
                     OnConnectAccepted?.Invoke(assignedId, targetKills, mode, hostId, hostName);

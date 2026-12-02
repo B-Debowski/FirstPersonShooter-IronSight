@@ -86,12 +86,17 @@ namespace IronSight.Networking
                 return false;
             }
 
-            string trimmed = hostOrIp.Trim();
+            string trimmed = hostOrIp.Trim().Trim('"', '\'');
+            if (trimmed.StartsWith("udp://", StringComparison.OrdinalIgnoreCase))
+                trimmed = trimmed.Substring(6);
+            int slashIdx = trimmed.IndexOf('/');
+            if (slashIdx > 0) trimmed = trimmed.Substring(0, slashIdx);
+
             // Support "ip:port" pasted directly into the IP box
             int colonIdx = trimmed.LastIndexOf(':');
-            if (colonIdx > 0 && int.TryParse(trimmed.Substring(colonIdx + 1), out int parsedPort))
+            if (colonIdx > 0 && int.TryParse(trimmed.Substring(colonIdx + 1).Trim(), out int parsedPort))
             {
-                trimmed = trimmed.Substring(0, colonIdx);
+                trimmed = trimmed.Substring(0, colonIdx).Trim();
                 port = parsedPort;
             }
 
@@ -243,17 +248,17 @@ namespace IronSight.Networking
         {
             try
             {
-                string controlUrl = await DiscoverUpnpControlUrlAsync();
+                var (controlUrl, serviceType) = await DiscoverUpnpServiceAsync();
                 if (string.IsNullOrEmpty(controlUrl))
                 {
-                    return (false, "UPnP unavailable (forward UDP " + port + " or use Radmin/ZeroTier/Hole Punch)");
+                    return (false, $"UPnP unavailable (forward UDP {port} on router or use Hole Punch / Radmin VPN)");
                 }
 
                 string soap =
                     "<?xml version=\"1.0\"?>" +
                     "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
                     "<s:Body>" +
-                    "<u:AddPortMapping xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">" +
+                    $"<u:AddPortMapping xmlns:u=\"{serviceType}\">" +
                     "<NewRemoteHost></NewRemoteHost>" +
                     "<NewExternalPort>" + port + "</NewExternalPort>" +
                     "<NewProtocol>UDP</NewProtocol>" +
@@ -266,65 +271,117 @@ namespace IronSight.Networking
                     "</s:Body>" +
                     "</s:Envelope>";
 
-                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
                 var content = new StringContent(soap, Encoding.UTF8, "text/xml");
-                content.Headers.Add("SOAPACTION", "\"urn:schemas-upnp-org:service:WANIPConnection:1#AddPortMapping\"");
+                content.Headers.Add("SOAPACTION", $"\"{serviceType}#AddPortMapping\"");
                 HttpResponseMessage resp = await http.PostAsync(controlUrl, content);
                 if (resp.IsSuccessStatusCode)
                 {
-                    return (true, "UPnP Auto-Forwarded UDP " + port + "!");
+                    return (true, $"UPnP Auto-Forwarded UDP {port} -> {localIp}!");
                 }
-                return (false, "UPnP rejected (" + (int)resp.StatusCode + "); forward UDP " + port + " manually");
+                return (false, $"UPnP rejected ({(int)resp.StatusCode}); forward UDP {port} manually");
             }
             catch
             {
-                return (false, "UPnP unavailable; forward UDP " + port + " or use Hole Punch / VPN");
+                return (false, $"UPnP unavailable; forward UDP {port} or use Hole Punch / Radmin VPN");
             }
         }
 
-        private static async Task<string> DiscoverUpnpControlUrlAsync()
+        private static async Task<(string controlUrl, string serviceType)> DiscoverUpnpServiceAsync()
         {
-            const string ssdpQuery =
-                "M-SEARCH * HTTP/1.1\r\n" +
-                "HOST: 239.255.255.250:1900\r\n" +
-                "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n" +
-                "MAN: \"ssdp:discover\"\r\n" +
-                "MX: 2\r\n\r\n";
-
-            using var udp = new UdpClient();
-            udp.EnableBroadcast = true;
-            byte[] req = Encoding.ASCII.GetBytes(ssdpQuery);
-            await udp.SendAsync(req, req.Length, new IPEndPoint(IPAddress.Parse("239.255.255.250"), 1900));
-
-            Task<UdpReceiveResult> recvTask = udp.ReceiveAsync();
-            if (await Task.WhenAny(recvTask, Task.Delay(1800)) != recvTask)
-                return null;
-
-            string response = Encoding.ASCII.GetString(recvTask.Result.Buffer);
-            Match m = Regex.Match(response, @"LOCATION:\s*(http://[^\r\n]+)", RegexOptions.IgnoreCase);
-            if (!m.Success) return null;
-
-            string descUrl = m.Groups[1].Value.Trim();
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
-            string xml = await http.GetStringAsync(descUrl);
-
-            XDocument doc = XDocument.Parse(xml);
-            foreach (XElement service in doc.Descendants())
+            string[] searchTargets =
             {
-                if (service.Name.LocalName != "service") continue;
-                string st = service.Element(service.Name.Namespace + "serviceType")?.Value ?? "";
-                if (st.Contains("WANIPConnection") || st.Contains("WANPPPConnection"))
+                "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+                "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
+                "urn:schemas-upnp-org:service:WANIPConnection:1",
+                "urn:schemas-upnp-org:service:WANIPConnection:2"
+            };
+
+            var localIps = new List<IPAddress>();
+            try
+            {
+                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
                 {
-                    string ctrl = service.Element(service.Name.Namespace + "controlURL")?.Value;
-                    if (!string.IsNullOrEmpty(ctrl))
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    IPInterfaceProperties props = ni.GetIPProperties();
+                    if (props.GatewayAddresses.Count == 0) continue; // Only adapters with real router gateway
+                    foreach (UnicastIPAddressInformation addr in props.UnicastAddresses)
                     {
-                        var baseUri = new Uri(descUrl);
-                        return new Uri(baseUri, ctrl).ToString();
+                        if (addr.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(addr.Address))
+                            localIps.Add(addr.Address);
                     }
                 }
             }
+            catch { }
 
-            return null;
+            if (localIps.Count == 0) localIps.Add(IPAddress.Any);
+
+            IPEndPoint ssdpEp = new IPEndPoint(IPAddress.Parse("239.255.255.250"), 1900);
+            var locations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (IPAddress bindIp in localIps)
+            {
+                try
+                {
+                    using var udp = new UdpClient(new IPEndPoint(bindIp, 0));
+                    udp.EnableBroadcast = true;
+
+                    foreach (string st in searchTargets)
+                    {
+                        string q =
+                            "M-SEARCH * HTTP/1.1\r\n" +
+                            "HOST: 239.255.255.250:1900\r\n" +
+                            $"ST: {st}\r\n" +
+                            "MAN: \"ssdp:discover\"\r\n" +
+                            "MX: 1\r\n\r\n";
+                        byte[] req = Encoding.ASCII.GetBytes(q);
+                        await udp.SendAsync(req, req.Length, ssdpEp);
+                    }
+
+                    DateTime deadline = DateTime.UtcNow.AddMilliseconds(1400);
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        int leftMs = Mathf.Max(50, (int)(deadline - DateTime.UtcNow).TotalMilliseconds);
+                        Task<UdpReceiveResult> recvTask = udp.ReceiveAsync();
+                        if (await Task.WhenAny(recvTask, Task.Delay(leftMs)) != recvTask)
+                            break;
+
+                        string response = Encoding.ASCII.GetString(recvTask.Result.Buffer);
+                        Match m = Regex.Match(response, @"LOCATION:\s*(http://[^\r\n]+)", RegexOptions.IgnoreCase);
+                        if (m.Success)
+                            locations.Add(m.Groups[1].Value.Trim());
+                    }
+                }
+                catch { }
+            }
+
+            foreach (string descUrl in locations)
+            {
+                try
+                {
+                    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2.5) };
+                    string xml = await http.GetStringAsync(descUrl);
+                    XDocument doc = XDocument.Parse(xml);
+                    foreach (XElement service in doc.Descendants())
+                    {
+                        if (service.Name.LocalName != "service") continue;
+                        string st = service.Element(service.Name.Namespace + "serviceType")?.Value ?? "";
+                        if (st.Contains("WANIPConnection") || st.Contains("WANPPPConnection"))
+                        {
+                            string ctrl = service.Element(service.Name.Namespace + "controlURL")?.Value;
+                            if (!string.IsNullOrEmpty(ctrl))
+                            {
+                                var baseUri = new Uri(descUrl);
+                                return (new Uri(baseUri, ctrl).ToString(), st);
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return (null, null);
         }
 
         public static List<IPEndPoint> GetStunTargetsForSocket()
