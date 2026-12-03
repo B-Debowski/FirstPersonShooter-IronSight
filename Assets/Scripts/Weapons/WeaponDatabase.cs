@@ -15,7 +15,8 @@ namespace IronSight.Weapons
         LMG = 7,
         DMR = 8,
         Sniper = 9,
-        Katana = 10
+        Katana = 10,
+        RPG = 11
     }
 
     public sealed class WeaponSpec
@@ -27,6 +28,9 @@ namespace IronSight.Weapons
         public float FireInterval;
         public bool IsAutomatic;
         public bool IsMelee;
+        public bool IsProjectile;
+        public float ProjectileSpeed;
+        public float ExplosionRadius;
         public int MagazineSize;
         public int StartReserveAmmo;
         public float ReloadDuration;
@@ -381,6 +385,38 @@ namespace IronSight.Weapons
                     RecoilYaw = 1.0f,
                     HasSniperScope = false,
                     AccentColor = new Color(0.95f, 0.22f, 0.26f)
+                }
+            },
+            {
+                WeaponId.RPG,
+                new WeaponSpec
+                {
+                    Id = WeaponId.RPG,
+                    DisplayName = "RPG-7V Launcher",
+                    ShortTag = "RPG",
+                    BaseDamage = 135, // Head/Direct hit: 270; huge splash radius!
+                    FireInterval = 1.65f,
+                    IsAutomatic = false,
+                    IsMelee = false,
+                    IsProjectile = true,
+                    ProjectileSpeed = 30.0f,
+                    ExplosionRadius = 8.2f,
+                    MagazineSize = 1,
+                    StartReserveAmmo = 6,
+                    ReloadDuration = 2.45f,
+                    BaseSpread = 0.004f,
+                    AdsSpreadMultiplier = 0.15f,
+                    PelletsPerShot = 1,
+                    MaxRange = 220f,
+                    FalloffStart = 220f,
+                    FalloffEnd = 220f,
+                    FalloffMinFactor = 1.0f,
+                    MoveSpeedMultiplier = 0.84f,
+                    AdsFov = 50f,
+                    RecoilPitch = 6.5f,
+                    RecoilYaw = 1.1f,
+                    HasSniperScope = false,
+                    AccentColor = new Color(1.0f, 0.38f, 0.10f)
                 }
             }
         };

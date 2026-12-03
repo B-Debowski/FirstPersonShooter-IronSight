@@ -22,17 +22,17 @@ namespace IronSight.Weapons
         public static GameObject BuildModel(WeaponId id, bool withColliders, out Transform muzzlePoint, out Transform sightPoint, out Transform magazinePart)
         {
             var root = new GameObject($"GunModel_{id}");
-            Material darkMetal = MaterialLibrary.GetSolid("Gun_DarkMetal", new Color(0.14f, 0.15f, 0.17f), 0.72f, 0.55f);
-            Material gunmetal = MaterialLibrary.GetSolid("Gun_Steel", new Color(0.28f, 0.30f, 0.34f), 0.80f, 0.62f);
-            Material chrome = MaterialLibrary.GetSolid("Gun_Chrome", new Color(0.72f, 0.75f, 0.80f), 0.88f, 0.75f);
-            Material polymer = MaterialLibrary.GetSolid("Gun_Polymer", new Color(0.08f, 0.08f, 0.09f), 0.1f, 0.25f);
-            Material woodOrTan = MaterialLibrary.GetSolid("Gun_Tan", new Color(0.46f, 0.36f, 0.24f), 0.12f, 0.30f);
-            Material accent = MaterialLibrary.GetSolid(
+            Material darkMetal = MaterialLibrary.GetGunMetalPbr("Gun_DarkMetal", new Color(0.16f, 0.17f, 0.19f), 0.76f, 0.54f, 0.5f);
+            Material gunmetal = MaterialLibrary.GetGunMetalPbr("Gun_Steel", new Color(0.32f, 0.35f, 0.40f), 0.84f, 0.64f, 0.42f);
+            Material chrome = MaterialLibrary.GetPaintedMetalPbr("Gun_Chrome", new Color(0.78f, 0.82f, 0.87f), 0.92f, 0.78f);
+            Material polymer = MaterialLibrary.GetPbrNormalTint("Gun_Polymer", new Color(0.10f, 0.105f, 0.12f), "fabric_leather_02", new Vector2(3f, 3f), 0.08f, 0.26f, 0.95f);
+            Material woodOrTan = MaterialLibrary.GetWeaponWoodPbr("Gun_Tan", new Color(0.92f, 0.80f, 0.65f));
+            Material accent = MaterialLibrary.GetPaintedMetalPbr(
                 "Gun_Accent_" + id,
                 WeaponDatabase.Get(id).AccentColor,
-                0.35f,
-                0.65f,
-                WeaponDatabase.Get(id).AccentColor * 0.65f);
+                0.48f,
+                0.68f,
+                WeaponDatabase.Get(id).AccentColor * 0.55f);
             Material lens = MaterialLibrary.GetSolid("Gun_Lens", new Color(0.15f, 0.45f, 0.75f), 0.9f, 0.95f, new Color(0.08f, 0.28f, 0.45f));
             Material redDotGlow = MaterialLibrary.GetUnlit("Gun_RedDotGlow", new Color(1.0f, 0.16f, 0.14f));
             Material greenTritium = MaterialLibrary.GetUnlit("Gun_GreenTritium", new Color(0.22f, 1.0f, 0.38f));
@@ -192,6 +192,27 @@ namespace IronSight.Weapons
                     sightPoint = AddAnchor(root, "SightPoint", new Vector3(0f, 0.06f, 0.05f));
                     muzzlePoint = AddAnchor(root, "MuzzlePoint", new Vector3(0f, 0.28f, 0.74f));
                     break;
+
+                case WeaponId.RPG:
+                    // RPG-7V Shoulder-Fired Rocket Launcher with wooden heatshield, front/rear grips & PG-7 warhead
+                    Material rpgTube = MaterialLibrary.GetPbrNormalTint("Gun_RpgOlive", new Color(0.22f, 0.27f, 0.18f), "blue_metal_plate", new Vector2(2f, 2f), 0.45f, 0.44f);
+                    AddCyl(root, "LaunchTube", new Vector3(0f, 0.04f, -0.02f), new Vector3(0.072f, 0.42f, 0.072f), rpgTube, withColliders, new Vector3(90f, 0f, 0f));
+                    AddCyl(root, "HeatShield", new Vector3(0f, 0.04f, -0.08f), new Vector3(0.084f, 0.18f, 0.084f), woodOrTan, withColliders, new Vector3(90f, 0f, 0f));
+                    AddCyl(root, "ExhaustBell", new Vector3(0f, 0.04f, -0.44f), new Vector3(0.096f, 0.06f, 0.096f), darkMetal, withColliders, new Vector3(90f, 0f, 0f));
+                    AddCyl(root, "MuzzleCollar", new Vector3(0f, 0.04f, 0.38f), new Vector3(0.084f, 0.03f, 0.084f), gunmetal, withColliders, new Vector3(90f, 0f, 0f));
+                    AddBox(root, "TriggerGrip", new Vector3(0f, -0.05f, 0.10f), new Vector3(0.036f, 0.10f, 0.044f), woodOrTan, withColliders, new Vector3(14f, 0f, 0f));
+                    AddBox(root, "FrontGrip", new Vector3(0f, -0.045f, -0.04f), new Vector3(0.034f, 0.085f, 0.040f), polymer, withColliders, new Vector3(-8f, 0f, 0f));
+                    AddBox(root, "RpgSightMount", new Vector3(-0.046f, 0.065f, 0.16f), new Vector3(0.014f, 0.045f, 0.06f), darkMetal, withColliders);
+                    AddBox(root, "RpgSightPost", new Vector3(-0.046f, 0.098f, 0.34f), new Vector3(0.006f, 0.038f, 0.008f), darkMetal, withColliders);
+                    AddBox(root, "RpgSightDot", new Vector3(-0.046f, 0.112f, 0.16f), new Vector3(0.004f, 0.004f, 0.003f), accent, withColliders);
+                    // Warhead seated at front muzzle (slides forward/replaces on reload)
+                    Transform warheadRoot = AddAnchor(root, "Magazine", new Vector3(0f, 0.04f, 0.45f));
+                    AddCyl(warheadRoot.gameObject, "WarheadBody", new Vector3(0f, 0f, 0.05f), new Vector3(0.105f, 0.09f, 0.105f), rpgTube, withColliders, new Vector3(90f, 0f, 0f));
+                    AddBox(warheadRoot.gameObject, "WarheadTipAccent", new Vector3(0f, 0f, 0.13f), new Vector3(0.045f, 0.045f, 0.07f), accent, withColliders);
+                    magazinePart = warheadRoot;
+                    sightPoint = AddAnchor(root, "SightPoint", new Vector3(-0.046f, 0.112f, 0.10f));
+                    muzzlePoint = AddAnchor(root, "MuzzlePoint", new Vector3(0f, 0.04f, 0.62f));
+                    break;
             }
 
             return root;
@@ -236,7 +257,10 @@ namespace IronSight.Weapons
             part.transform.localPosition = pos;
             part.transform.localRotation = Quaternion.Euler(euler);
             part.transform.localScale = scale;
-            part.GetComponent<Renderer>().sharedMaterial = mat;
+            Renderer r = part.GetComponent<Renderer>();
+            r.sharedMaterial = mat;
+            if (!keepCollider && scale.sqrMagnitude < 0.008f)
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             if (!keepCollider) RemoveColliderSafe(part);
             return part;
         }
@@ -249,7 +273,10 @@ namespace IronSight.Weapons
             part.transform.localPosition = pos;
             part.transform.localRotation = Quaternion.Euler(euler);
             part.transform.localScale = scale;
-            part.GetComponent<Renderer>().sharedMaterial = mat;
+            Renderer r = part.GetComponent<Renderer>();
+            r.sharedMaterial = mat;
+            if (!keepCollider && scale.sqrMagnitude < 0.008f)
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             if (!keepCollider) RemoveColliderSafe(part);
             return part;
         }

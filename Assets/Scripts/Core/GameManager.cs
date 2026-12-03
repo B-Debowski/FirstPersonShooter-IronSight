@@ -56,6 +56,8 @@ namespace IronSight.Core
 
         public MatchPhase Phase { get; private set; } = MatchPhase.Menu;
         public MatchMode Mode { get; private set; } = MatchMode.Deathmatch;
+        public ArenaMapId CurrentMap { get; private set; } = ArenaMapId.SakuraRiverfront;
+        public MatchTimeOfDay CurrentTimeOfDay { get; private set; } = MatchTimeOfDay.Sunset;
         public bool IsTeamMode => Mode == MatchMode.TeamDeathmatch || Mode == MatchMode.LaptopCapture;
         public int TargetKills { get; private set; } = 15;
         public ushort BlueScore { get; private set; }
@@ -122,7 +124,9 @@ namespace IronSight.Core
             }
             _menuOrbitCam = _mainCam;
 
-            ArenaMapBuilder.BuildArena();
+            CurrentMap = (ArenaMapId)Mathf.Clamp(GameSettings.LastMapIndex, 0, 1);
+            CurrentTimeOfDay = (MatchTimeOfDay)Mathf.Clamp(GameSettings.LastTimeOfDayIndex, 0, 2);
+            ArenaMapBuilder.BuildArena(CurrentMap, CurrentTimeOfDay);
             LaptopObjective.EnsureInstance().MoveToSpot(0);
             PositionCameraForMenu();
 
@@ -157,6 +161,9 @@ namespace IronSight.Core
             net.OnWeaponDropSpawn += HandleNetworkWeaponDropSpawn;
             net.OnWeaponDropPickupGranted += HandleNetworkWeaponDropPickupGranted;
             net.OnMatchStateEvent += HandleNetworkMatchState;
+            net.OnWorldShotEffect += HandleNetworkWorldShotEffect;
+            net.OnRocketExplosion += HandleNetworkRocketExplosion;
+            net.OnPropDestroyed += HandleNetworkPropDestroyed;
         }
 
         private void UnsubscribeNetworkEvents()
@@ -181,14 +188,34 @@ namespace IronSight.Core
             net.OnWeaponDropSpawn -= HandleNetworkWeaponDropSpawn;
             net.OnWeaponDropPickupGranted -= HandleNetworkWeaponDropPickupGranted;
             net.OnMatchStateEvent -= HandleNetworkMatchState;
+            net.OnWorldShotEffect -= HandleNetworkWorldShotEffect;
+            net.OnRocketExplosion -= HandleNetworkRocketExplosion;
+            net.OnPropDestroyed -= HandleNetworkPropDestroyed;
         }
 
         // --- Public Match Launch API ---
 
-        public void StartSoloMatch(int botCount, int targetKills, MatchMode mode = MatchMode.Deathmatch, byte preferredTeam = 1)
+        public void PreviewMenuEnvironment(ArenaMapId mapId, MatchTimeOfDay timeOfDay)
+        {
+            if (Phase != MatchPhase.Menu) return;
+            CurrentMap = mapId;
+            CurrentTimeOfDay = timeOfDay;
+            ArenaMapBuilder.BuildArena(CurrentMap, CurrentTimeOfDay);
+            LaptopObjective.EnsureInstance().MoveToSpot(0);
+        }
+
+        public void StartSoloMatch(
+            int botCount,
+            int targetKills,
+            MatchMode mode = MatchMode.Deathmatch,
+            byte preferredTeam = 1,
+            ArenaMapId? mapId = null,
+            MatchTimeOfDay? timeOfDay = null)
         {
             CleanupMatchEntities();
-            ArenaMapBuilder.BuildArena();
+            CurrentMap = mapId ?? CurrentMap;
+            CurrentTimeOfDay = timeOfDay ?? CurrentTimeOfDay;
+            ArenaMapBuilder.BuildArena(CurrentMap, CurrentTimeOfDay);
             LaptopObjective.EnsureInstance().MoveToSpot(0);
 
             Mode = mode;
@@ -211,10 +238,21 @@ namespace IronSight.Core
             return StartHostMatch(port, botCount, targetKills, MatchMode.Deathmatch, 1, out error);
         }
 
-        public bool StartHostMatch(int port, int botCount, int targetKills, MatchMode mode, byte preferredTeam, out string error)
+        public bool StartHostMatch(
+            int port,
+            int botCount,
+            int targetKills,
+            MatchMode mode,
+            byte preferredTeam,
+            out string error,
+            string relayServer = null,
+            ArenaMapId? mapId = null,
+            MatchTimeOfDay? timeOfDay = null)
         {
             CleanupMatchEntities();
-            ArenaMapBuilder.BuildArena();
+            CurrentMap = mapId ?? CurrentMap;
+            CurrentTimeOfDay = timeOfDay ?? CurrentTimeOfDay;
+            ArenaMapBuilder.BuildArena(CurrentMap, CurrentTimeOfDay);
             LaptopObjective.EnsureInstance().MoveToSpot(0);
 
             Mode = mode;
@@ -224,7 +262,11 @@ namespace IronSight.Core
             BlueScore = 0;
             RedScore = 0;
 
-            if (!UdpNetworkManager.Instance.StartHost(port, out error))
+            GameSettings.LastPort = port;
+            GameSettings.LastRelayServer = relayServer ?? "";
+            GameSettings.SaveAndApply();
+
+            if (!UdpNetworkManager.Instance.StartHost(port, out error, relayServer))
             {
                 PositionCameraForMenu();
                 return false;
@@ -238,7 +280,14 @@ namespace IronSight.Core
             return true;
         }
 
-        public bool StartClientConnect(string hostIp, int port, byte preferredTeam, out string error, int localBindPort = 0)
+        public bool StartClientConnect(
+            string hostIp,
+            int port,
+            byte preferredTeam,
+            out string error,
+            int localBindPort = 0,
+            TransportMode transport = TransportMode.AutoUdp,
+            string roomCode = null)
         {
             CleanupMatchEntities();
             ArenaMapBuilder.BuildArena();
@@ -248,11 +297,20 @@ namespace IronSight.Core
             BlueScore = 0;
             RedScore = 0;
 
-            GameSettings.LastHostIp = hostIp;
-            GameSettings.LastPort = port;
+            GameSettings.PreferredTransport = (int)transport;
+            if (transport == TransportMode.RelayRoom)
+            {
+                GameSettings.LastRelayServer = hostIp;
+                GameSettings.LastRoomCode = roomCode ?? "";
+            }
+            else
+            {
+                GameSettings.LastHostIp = hostIp;
+                GameSettings.LastPort = port;
+            }
             GameSettings.SaveAndApply();
 
-            if (!UdpNetworkManager.Instance.StartClient(hostIp, port, GameSettings.PlayerName, out error, localBindPort, _configuredLocalTeam))
+            if (!UdpNetworkManager.Instance.StartClient(hostIp, port, GameSettings.PlayerName, out error, localBindPort, _configuredLocalTeam, transport, roomCode))
             {
                 Phase = MatchPhase.Menu;
                 PositionCameraForMenu();
@@ -399,6 +457,8 @@ namespace IronSight.Core
 
         private void Update()
         {
+            GameSettings.SetMenuPowerSaveMode(Phase != MatchPhase.Playing);
+
             for (int i = KillFeed.Count - 1; i >= 0; i--)
             {
                 if (Time.time >= KillFeed[i].ExpireAt)
@@ -488,6 +548,21 @@ namespace IronSight.Core
                 ProceduralAudio.Instance?.PlayWeaponFire(weapon, shooter.transform.position, false);
             }
 
+            Vector3 muzzleStart = (shooterIsLocal && LocalController != null && !LocalController.IsThirdPerson)
+                ? LocalController.ViewmodelMuzzleWorldPos
+                : shooter.MuzzleWorldPos;
+
+            if (spec.IsProjectile)
+            {
+                Vector3 flyDir = baseDirection.sqrMagnitude > 0.0001f ? baseDirection.normalized : shooter.transform.forward;
+                RocketProjectile.Spawn(shooterId, muzzleStart, flyDir, authoritative: true, ServerDetonateRocket);
+                if (UdpNetworkManager.Instance.Role == NetworkRole.Host)
+                {
+                    UdpNetworkManager.Instance.BroadcastWorldShotEffect(shooterId, weapon, muzzleStart, flyDir, muzzleStart, false);
+                }
+                return;
+            }
+
             bool didRewind = lagSeconds > 0.005;
             if (didRewind)
             {
@@ -501,6 +576,7 @@ namespace IronSight.Core
             }
 
             var damagePerVictim = new Dictionary<byte, (int totalDmg, bool anyHeadshot, Vector3 hitPt)>();
+            Vector3 firstTracerEnd = origin + baseDirection.normalized * spec.MaxRange;
 
             try
             {
@@ -511,9 +587,6 @@ namespace IronSight.Core
                         ? baseDirection.normalized
                         : FirstPersonController.ApplySpread(baseDirection, spec.BaseSpread * (isAds ? spec.AdsSpreadMultiplier : 1f));
 
-                    Vector3 tracerStart = (shooterIsLocal && LocalController != null && !LocalController.IsThirdPerson)
-                        ? LocalController.ViewmodelMuzzleWorldPos
-                        : shooter.MuzzleWorldPos;
                     Vector3 tracerEnd = origin + dir * spec.MaxRange;
 
                     if (spec.IsMelee)
@@ -557,9 +630,15 @@ namespace IronSight.Core
                             }
                             else
                             {
-                                // Ignore CharacterControllers / non-hitbox colliders attached to players or bots
                                 if (hit.collider is CharacterController || hit.collider.GetComponentInParent<PlayerAvatar>() != null)
                                     continue;
+
+                                DestructibleProp dp = hit.collider.GetComponentInParent<DestructibleProp>();
+                                if (dp != null)
+                                {
+                                    dp.Shatter(UdpNetworkManager.Instance.Role == NetworkRole.Host);
+                                    continue;
+                                }
 
                                 tracerEnd = hit.point;
                                 FirstPersonController.SpawnImpactSparks(hit.point, hit.normal, false, false);
@@ -567,7 +646,8 @@ namespace IronSight.Core
                             }
                         }
 
-                        FirstPersonController.SpawnTracer(tracerStart, tracerEnd, spec.AccentColor);
+                        if (i == 0) firstTracerEnd = tracerEnd;
+                        FirstPersonController.SpawnTracer(muzzleStart, tracerEnd, spec.AccentColor);
                     }
                 }
             }
@@ -582,6 +662,12 @@ namespace IronSight.Core
                     }
                     Physics.SyncTransforms();
                 }
+            }
+
+            if (UdpNetworkManager.Instance.Role == NetworkRole.Host)
+            {
+                UdpNetworkManager.Instance.BroadcastWorldShotEffect(
+                    shooterId, weapon, muzzleStart, baseDirection.normalized, firstTracerEnd, !spec.IsMelee);
             }
 
             foreach (var kv in damagePerVictim)
@@ -612,6 +698,83 @@ namespace IronSight.Core
             }
         }
 
+        private void ServerDetonateRocket(byte shooterId, Vector3 impactPos, Vector3 normal)
+        {
+            if (Phase == MatchPhase.MatchOver) return;
+
+            if (UdpNetworkManager.Instance.Role == NetworkRole.Host)
+            {
+                UdpNetworkManager.Instance.BroadcastRocketExplosion(shooterId, impactPos, normal);
+            }
+
+            _avatars.TryGetValue(shooterId, out PlayerAvatar shooter);
+            WeaponSpec rpgSpec = WeaponDatabase.Get(WeaponId.RPG);
+            float radius = rpgSpec.ExplosionRadius > 0.1f ? rpgSpec.ExplosionRadius : 8.2f;
+            Vector3 blastCheckOrigin = impactPos + normal.normalized * 0.25f;
+
+            DestructibleProp.BreakInRadius(impactPos, radius, UdpNetworkManager.Instance.Role == NetworkRole.Host);
+
+            var victims = new List<PlayerAvatar>(_avatars.Values);
+            foreach (PlayerAvatar victim in victims)
+            {
+                if (victim == null || victim.IsDead) continue;
+
+                bool isSelf = victim.PlayerId == shooterId;
+                if (!isSelf && IsTeamMode && shooter != null && shooter.Team != 0 && shooter.Team == victim.Team)
+                    continue;
+
+                Vector3 chestPos = victim.transform.position + Vector3.up * 1.05f;
+                float dist = Vector3.Distance(impactPos, chestPos);
+                if (dist > radius) continue;
+
+                // Check line-of-sight so solid concrete walls shield targets
+                Vector3 toVictim = chestPos - blastCheckOrigin;
+                float checkLen = toVictim.magnitude;
+                bool blockedByWall = false;
+                if (checkLen > 0.25f)
+                {
+                    RaycastHit[] wallHits = Physics.RaycastAll(blastCheckOrigin, toVictim / checkLen, checkLen - 0.1f, ~0, QueryTriggerInteraction.Ignore);
+                    foreach (RaycastHit wh in wallHits)
+                    {
+                        if (wh.collider is CharacterController || wh.collider.GetComponentInParent<PlayerAvatar>() != null)
+                            continue;
+                        if (wh.collider.GetComponent<WeaponSpawner>() != null || wh.collider.GetComponent<DroppedWeaponPickup>() != null)
+                            continue;
+                        blockedByWall = true;
+                        break;
+                    }
+                }
+                if (blockedByWall) continue;
+
+                int dmg = dist <= 2.2f
+                    ? rpgSpec.BaseDamage
+                    : Mathf.RoundToInt(Mathf.Lerp(120f, 35f, (dist - 2.2f) / Mathf.Max(0.1f, radius - 2.2f)));
+
+                if (isSelf)
+                {
+                    if (dist > 4.0f) continue;
+                    dmg = Mathf.RoundToInt(dmg * 0.45f);
+                }
+
+                if (dmg <= 0) continue;
+
+                byte newHp = (byte)Mathf.Max(0, victim.Health - dmg);
+                victim.SetHealth(newHp);
+
+                TriggerLocalDamageUiFeedback(shooterId, victim.PlayerId, false, dmg, impactPos, newHp);
+                if (UdpNetworkManager.Instance.Role == NetworkRole.Host)
+                {
+                    UdpNetworkManager.Instance.BroadcastDamageFeedback(
+                        shooterId, victim.PlayerId, WeaponId.RPG, (ushort)dmg, false, impactPos, chestPos, newHp);
+                }
+
+                if (newHp == 0 && shooter != null)
+                {
+                    ProcessKillAuthoritative(shooter, victim, WeaponId.RPG, false);
+                }
+            }
+        }
+
         private void EvaluateKatanaMelee(
             byte shooterId,
             PlayerAvatar shooter,
@@ -631,6 +794,14 @@ namespace IronSight.Core
                 {
                     if (hit.collider is CharacterController || hit.collider.GetComponentInParent<PlayerAvatar>() != null)
                         continue;
+
+                    DestructibleProp dp = hit.collider.GetComponentInParent<DestructibleProp>();
+                    if (dp != null)
+                    {
+                        dp.Shatter(UdpNetworkManager.Instance.Role == NetworkRole.Host);
+                        continue;
+                    }
+
                     FirstPersonController.SpawnImpactSparks(hit.point, hit.normal, false, false);
                     break;
                 }
@@ -655,6 +826,12 @@ namespace IronSight.Core
             foreach (Collider col in nearby)
             {
                 if (col == null || col.transform.IsChildOf(shooter.transform)) continue;
+                DestructibleProp dp = col.GetComponentInParent<DestructibleProp>();
+                if (dp != null)
+                {
+                    dp.Shatter(UdpNetworkManager.Instance.Role == NetworkRole.Host);
+                    continue;
+                }
                 Hitbox hb = col.GetComponent<Hitbox>();
                 if (hb == null || hb.OwnerPlayerId == shooterId) continue;
                 if (IsTeamMode && _avatars.TryGetValue(hb.OwnerPlayerId, out PlayerAvatar tAv) &&
@@ -956,8 +1133,20 @@ namespace IronSight.Core
         private void HandleHostClientDropPickup(byte playerId, uint dropId, byte replacedWeapon) => ServerGrantDroppedWeaponPickup(playerId, dropId, replacedWeapon);
         private void HandleHostClientTeamChange(byte playerId, byte desiredTeam) => ServerHandleTeamChange(playerId, desiredTeam);
 
-        private void HandleClientConnectAccepted(byte localId, ushort targetKills, MatchMode mode, byte hostId, string hostName)
+        private void HandleClientConnectAccepted(
+            byte localId,
+            ushort targetKills,
+            MatchMode mode,
+            byte hostId,
+            string hostName,
+            ArenaMapId mapId,
+            MatchTimeOfDay timeOfDay)
         {
+            CurrentMap = mapId;
+            CurrentTimeOfDay = timeOfDay;
+            ArenaMapBuilder.BuildArena(CurrentMap, CurrentTimeOfDay);
+            LaptopObjective.EnsureInstance().MoveToSpot(0);
+
             TargetKills = targetKills;
             Mode = mode;
             byte localTeam = (mode == MatchMode.TeamDeathmatch || mode == MatchMode.LaptopCapture) ? _configuredLocalTeam : (byte)0;
@@ -1057,15 +1246,46 @@ namespace IronSight.Core
             {
                 if (_avatars.TryGetValue(shooterId, out PlayerAvatar shooter) && shooter != null)
                 {
-                    ProceduralAudio.Instance?.PlayWeaponFire(weapon, shooter.transform.position, false);
-                    if (!WeaponDatabase.Get(weapon).IsMelee)
+                    if (weapon != WeaponId.RPG)
                     {
-                        FirstPersonController.SpawnTracer(shooter.MuzzleWorldPos, hitPt, WeaponDatabase.Get(weapon).AccentColor);
+                        FirstPersonController.SpawnImpactSparks(hitPt, Vector3.up, isHeadshot, true);
                     }
-                    FirstPersonController.SpawnImpactSparks(hitPt, Vector3.up, isHeadshot, true);
                 }
             }
             TriggerLocalDamageUiFeedback(shooterId, victimId, isHeadshot, dmg, origin, newHp);
+        }
+
+        private void HandleNetworkWorldShotEffect(byte shooterId, WeaponId weapon, Vector3 origin, Vector3 dir, Vector3 hitEnd, bool drawTracer)
+        {
+            if (LocalAvatar != null && shooterId == LocalAvatar.PlayerId) return;
+
+            ProceduralAudio.Instance?.PlayWeaponFire(weapon, origin, false);
+
+            if (weapon == WeaponId.RPG)
+            {
+                RocketProjectile.Spawn(shooterId, origin, dir, authoritative: false, null);
+                return;
+            }
+
+            if (drawTracer)
+            {
+                FirstPersonController.SpawnTracer(origin, hitEnd, WeaponDatabase.Get(weapon).AccentColor);
+                FirstPersonController.SpawnImpactSparks(hitEnd, Vector3.up, false, false);
+            }
+        }
+
+        private void HandleNetworkRocketExplosion(byte shooterId, Vector3 impactPos, Vector3 normal)
+        {
+            if (RocketProjectile.HasRecentExplosionNear(impactPos, 5.0f)) return;
+            RocketProjectile.SpawnExplosionEffect(impactPos, normal);
+        }
+
+        private void HandleNetworkPropDestroyed(ushort propId)
+        {
+            if (DestructibleProp.AllById.TryGetValue(propId, out DestructibleProp dp) && dp != null)
+            {
+                dp.Shatter(false);
+            }
         }
 
         private void HandleNetworkKillEvent(byte killerId, string killerName, byte victimId, string victimName, WeaponId weapon, bool isHeadshot, ushort kKills, ushort vDeaths)

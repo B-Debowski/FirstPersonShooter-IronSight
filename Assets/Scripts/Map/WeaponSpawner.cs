@@ -62,7 +62,7 @@ namespace IronSight.Map
             basePlate.transform.localPosition = new Vector3(0f, 0.05f, 0f);
             basePlate.transform.localScale = new Vector3(1.45f, 0.05f, 1.45f);
             basePlate.GetComponent<Renderer>().sharedMaterial = MaterialLibrary.GetSolid("PadBaseDark", new Color(0.12f, 0.13f, 0.16f), 0.5f, 0.4f);
-            Destroy(basePlate.GetComponent<Collider>());
+            RemoveColliderSafe(basePlate);
 
             GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             ring.name = "PadGlowRing";
@@ -71,7 +71,7 @@ namespace IronSight.Map
             ring.transform.localScale = new Vector3(1.22f, 0.03f, 1.22f);
             _padRingRenderer = ring.GetComponent<Renderer>();
             _padRingRenderer.sharedMaterial = _availMat;
-            Destroy(ring.GetComponent<Collider>());
+            RemoveColliderSafe(ring);
 
             _spinRoot = new GameObject("SpinRoot").transform;
             _spinRoot.SetParent(transform, false);
@@ -91,6 +91,14 @@ namespace IronSight.Map
             _labelText.anchor = TextAnchor.MiddleCenter;
             _labelText.alignment = TextAlignment.Center;
             _labelText.color = spec.AccentColor;
+        }
+
+        private static void RemoveColliderSafe(GameObject go)
+        {
+            Collider col = go.GetComponent<Collider>();
+            if (col == null) return;
+            if (Application.isPlaying) Destroy(col);
+            else DestroyImmediate(col);
         }
 
         private void Update()

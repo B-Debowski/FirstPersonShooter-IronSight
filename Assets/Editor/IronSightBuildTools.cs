@@ -24,17 +24,132 @@ namespace IronSight.Editor
             if (!AssetDatabase.IsValidFolder("Assets/Resources"))
                 AssetDatabase.CreateFolder("Assets", "Resources");
 
-            CreateAnchorMat("Assets/Resources/ShaderAnchorLit.mat", "Universal Render Pipeline/Lit", "Standard");
-            CreateAnchorMat("Assets/Resources/ShaderAnchorUnlit.mat", "Universal Render Pipeline/Unlit", "Unlit/Color");
+            ConfigurePbrTextureImporters();
+
+            Texture2D sampleDiff = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Resources/PBR/japanese_stone_wall_diff.jpg");
+            Texture2D sampleNor = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Resources/PBR/japanese_stone_wall_nor.jpg");
+
+            // Create explicit anchor assets for EVERY URP Lit/Unlit keyword permutation used at runtime
+            // so Unity 6 URP shader stripping preserves both normal-mapped non-emissive and emissive shaders!
+            SaveLitAnchor("Assets/Resources/ShaderAnchorLit.mat", normalMap: false, emission: false, instancing: false, transparent: false, sampleDiff, sampleNor);
+            SaveLitAnchor("Assets/Resources/ShaderAnchorLit_Inst.mat", normalMap: false, emission: false, instancing: true, transparent: false, sampleDiff, sampleNor);
+            SaveLitAnchor("Assets/Resources/ShaderAnchorLit_PBR.mat", normalMap: true, emission: false, instancing: true, transparent: false, sampleDiff, sampleNor);
+            SaveLitAnchor("Assets/Resources/ShaderAnchorLit_PBR_Static.mat", normalMap: true, emission: false, instancing: false, transparent: false, sampleDiff, sampleNor);
+            SaveLitAnchor("Assets/Resources/ShaderAnchorLit_Emissive.mat", normalMap: false, emission: true, instancing: true, transparent: false, sampleDiff, sampleNor);
+            SaveLitAnchor("Assets/Resources/ShaderAnchorLit_PBR_Emissive.mat", normalMap: true, emission: true, instancing: true, transparent: false, sampleDiff, sampleNor);
+            SaveLitAnchor("Assets/Resources/ShaderAnchorLit_PBR_Emissive_Static.mat", normalMap: true, emission: true, instancing: false, transparent: false, sampleDiff, sampleNor);
+            SaveLitAnchor("Assets/Resources/ShaderAnchorLit_Water.mat", normalMap: true, emission: false, instancing: false, transparent: true, sampleDiff, sampleNor);
+            SaveLitAnchor("Assets/Resources/ShaderAnchorLit_Glass.mat", normalMap: false, emission: false, instancing: false, transparent: true, null, null);
+
+            Material unlitStatic = CreateOrGetAnchorMat("Assets/Resources/ShaderAnchorUnlit.mat", "Universal Render Pipeline/Unlit", "Unlit/Color");
+            unlitStatic.enableInstancing = false;
+            EditorUtility.SetDirty(unlitStatic);
+
+            Material unlitInst = CreateOrGetAnchorMat("Assets/Resources/ShaderAnchorUnlit_Inst.mat", "Universal Render Pipeline/Unlit", "Unlit/Color");
+            unlitInst.enableInstancing = true;
+            EditorUtility.SetDirty(unlitInst);
 
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
-            Debug.Log("[IronSight] URP shader anchors prepared in Assets/Resources.");
+            Debug.Log("[IronSight] URP shader anchors (Opaque, PBR, Emissive, Transparent, Instanced) prepared in Assets/Resources.");
         }
 
-        private static void CreateAnchorMat(string assetPath, string primaryShader, string fallbackShader)
+        private static void SaveLitAnchor(
+            string path,
+            bool normalMap,
+            bool emission,
+            bool instancing,
+            bool transparent,
+            Texture2D diff,
+            Texture2D nor)
         {
-            if (AssetDatabase.LoadAssetAtPath<Material>(assetPath) != null) return;
+            Material m = CreateOrGetAnchorMat(path, "Universal Render Pipeline/Lit", "Standard");
+            m.enableInstancing = instancing;
+
+            if (normalMap) m.EnableKeyword("_NORMALMAP");
+            else m.DisableKeyword("_NORMALMAP");
+
+            if (emission)
+            {
+                m.EnableKeyword("_EMISSION");
+                if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", Color.white * 0.25f);
+            }
+            else
+            {
+                m.DisableKeyword("_EMISSION");
+                if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", Color.black);
+            }
+
+            if (m.HasProperty("_BaseMap")) m.SetTexture("_BaseMap", diff);
+            if (m.HasProperty("_BumpMap")) m.SetTexture("_BumpMap", normalMap ? nor : null);
+
+            if (transparent)
+            {
+                if (m.HasProperty("_Surface")) m.SetFloat("_Surface", 1f);
+                m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                if (m.HasProperty("_SrcBlend")) m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                if (m.HasProperty("_DstBlend")) m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                if (m.HasProperty("_ZWrite")) m.SetFloat("_ZWrite", 0f);
+                m.renderQueue = 3000;
+            }
+            else
+            {
+                if (m.HasProperty("_Surface")) m.SetFloat("_Surface", 0f);
+                m.DisableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                if (m.HasProperty("_SrcBlend")) m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.One);
+                if (m.HasProperty("_DstBlend")) m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.Zero);
+                if (m.HasProperty("_ZWrite")) m.SetFloat("_ZWrite", 1f);
+                m.renderQueue = -1;
+            }
+
+            EditorUtility.SetDirty(m);
+        }
+
+        private static void ConfigurePbrTextureImporters()
+        {
+            string pbrDir = "Assets/Resources/PBR";
+            if (!AssetDatabase.IsValidFolder(pbrDir)) return;
+            AssetDatabase.Refresh();
+
+            string[] files = Directory.GetFiles(pbrDir, "*.jpg");
+            foreach (string fullPath in files)
+            {
+                string assetPath = fullPath.Replace('\\', '/');
+                TextureImporter imp = AssetImporter.GetAtPath(assetPath) as TextureImporter;
+                if (imp == null) continue;
+
+                bool isNormal = assetPath.EndsWith("_nor.jpg", StringComparison.OrdinalIgnoreCase);
+                bool isRough = assetPath.EndsWith("_rough.jpg", StringComparison.OrdinalIgnoreCase);
+                bool desiredSrgb = !isNormal && !isRough;
+                TextureImporterType desiredType = isNormal ? TextureImporterType.NormalMap : TextureImporterType.Default;
+                int desiredMax = isRough ? 512 : 1024;
+                int desiredAniso = isRough ? 1 : 4;
+
+                bool changed = imp.textureType != desiredType
+                    || imp.sRGBTexture != desiredSrgb
+                    || imp.maxTextureSize != desiredMax
+                    || !imp.mipmapEnabled
+                    || imp.anisoLevel != desiredAniso
+                    || imp.filterMode != FilterMode.Trilinear;
+
+                if (changed)
+                {
+                    imp.textureType = desiredType;
+                    imp.sRGBTexture = desiredSrgb;
+                    imp.maxTextureSize = desiredMax;
+                    imp.mipmapEnabled = true;
+                    imp.anisoLevel = desiredAniso;
+                    imp.filterMode = FilterMode.Trilinear;
+                    imp.wrapMode = TextureWrapMode.Repeat;
+                    imp.SaveAndReimport();
+                }
+            }
+        }
+
+        private static Material CreateOrGetAnchorMat(string assetPath, string primaryShader, string fallbackShader)
+        {
+            Material existing = AssetDatabase.LoadAssetAtPath<Material>(assetPath);
+            if (existing != null) return existing;
             Shader sh = Shader.Find(primaryShader) ?? Shader.Find(fallbackShader);
             if (sh == null)
             {
@@ -42,6 +157,7 @@ namespace IronSight.Editor
             }
             var mat = new Material(sh);
             AssetDatabase.CreateAsset(mat, assetPath);
+            return mat;
         }
 
         [MenuItem("IronSight/2. Verify Systems & UDP Tests")]
@@ -61,8 +177,10 @@ namespace IronSight.Editor
                 if (bodyNear <= 0 || headNear != bodyNear * 2 || headFar != bodyFar * 2)
                     throw new Exception($"Headshot 2x check failed for {spec.Id}");
             }
-            if (weaponCount != 11)
-                throw new Exception($"Expected 11 weapons (10 guns + Katana), found {weaponCount}");
+            if (weaponCount != 12)
+                throw new Exception($"Expected 12 weapons (10 guns + Katana + RPG), found {weaponCount}");
+            if (!WeaponDatabase.Get(WeaponId.RPG).IsProjectile || WeaponDatabase.Get(WeaponId.RPG).ExplosionRadius < 7.0f || WeaponDatabase.Get(WeaponId.RPG).BaseDamage < 120)
+                throw new Exception("RPG-7V must be configured as projectile with huge splash damage and radius.");
             if (WeaponDatabase.GunGameOrder.Length != 10)
                 throw new Exception($"Expected 10 GunGameOrder weapons, found {WeaponDatabase.GunGameOrder.Length}");
             int katanaDmg = WeaponDatabase.ComputeDamage(WeaponId.Katana, false, 1f);
@@ -113,6 +231,19 @@ namespace IronSight.Editor
                     throw new Exception($"Missing map spawner for weapon {spec.Id}");
             }
 
+            // 3b. Verify ALL bridge, sniper, and catwalk ramps slope UP toward their decks
+            VerifyRampSlopes();
+
+            // 3c. Verify NO weapon spawner sits inside any wall or obstacle & verify stair watchtower + Japanese house
+            VerifySpawnersClearOfWalls();
+            VerifyTowerAndHouse();
+
+            // 3d. Verify CC0 1K PBR textures and normal maps are bound cleanly
+            VerifyPbrMaterials();
+
+            // 3e. Verify CargoWarehouse map, Night Moon/Lights, Destructible Glass & Bottles, and Clear Spawners
+            VerifyCargoWarehouseAndNight();
+
             // 4. Verify PlayerAvatar Head (2x) vs Body (1x) hitboxes, Prone pose, & Cosmetics (incl. Cow Costume)
             var avGo = new GameObject("VerifyAvatar");
             PlayerAvatar av = avGo.AddComponent<PlayerAvatar>();
@@ -143,15 +274,171 @@ namespace IronSight.Editor
             if (!foundHead || !foundBody)
                 throw new Exception("Missing Head or Body hitbox on PlayerAvatar.");
 
-            // 5. Verify UdpPacket round-trips & real loopback UDP socket exchange
+            // 5. Verify UdpPacket round-trips, real loopback UDP, and TCP/Relay framing loopback
             VerifyUdpLoopback();
+            if (!UdpNetworkManager.RunTcpFramingLoopbackSelfTest())
+                throw new Exception("TCP/Relay packet framing loopback self-test failed.");
 
             // Clean up verification arena object before build
             GameObject arena = GameObject.Find("IronSightArena");
             if (arena != null) UnityEngine.Object.DestroyImmediate(arena);
             WeaponSpawner.AllSpawners.Clear();
+            DestructibleProp.AllById.Clear();
 
-            Debug.Log("[IronSight] ALL VERIFICATION CHECKS PASSED (11 weapons + Katana, 2x headshots, 2-zone hitboxes, 3 Laptop spots, UDP loopback).");
+            Debug.Log("[IronSight] ALL VERIFICATION CHECKS PASSED (12 weapons incl. RPG-7V, clear spawners, stair watchtower & Japanese house, PBR 1K materials, all 10 ramp slopes, UDP & TCP loopback).");
+        }
+
+        private static void VerifySpawnersClearOfWalls()
+        {
+            Physics.SyncTransforms();
+            foreach (WeaponSpawner ws in WeaponSpawner.AllSpawners)
+            {
+                Vector3 chestCenter = ws.transform.position + Vector3.up * 0.90f;
+                Collider[] overlaps = Physics.OverlapSphere(chestCenter, 0.42f, ~0, QueryTriggerInteraction.Ignore);
+                foreach (Collider col in overlaps)
+                {
+                    if (col.transform.IsChildOf(ws.transform)) continue;
+                    throw new Exception($"WeaponSpawner {ws.SpawnerId} ({ws.Weapon}) at {ws.transform.position} overlaps obstacle {col.gameObject.name}!");
+                }
+            }
+        }
+
+        private static void VerifyTowerAndHouse()
+        {
+            Physics.SyncTransforms();
+            (string label, Vector2 xz, float expectedMinY, float expectedMaxY)[] probes =
+            {
+                ("StairBase", new Vector2(27.54f, 38.0f), 0.10f, 0.50f),
+                ("StairMidFlight1", new Vector2(31.6f, 38.0f), 1.6f, 2.8f),
+                ("TowerMidLanding", new Vector2(38.0f, 38.0f), 4.05f, 4.35f),
+                ("StairMidFlight2", new Vector2(38.0f, 43.2f), 5.8f, 7.2f),
+                ("TowerTopRpgDeck", new Vector2(44.8f, 44.8f), 8.25f, 8.55f),
+                ("JapaneseHouseFloor", new Vector2(33.0f, -33.5f), 0.15f, 0.35f)
+            };
+
+            foreach (var p in probes)
+            {
+                // Cast from ceiling clearance or just above surface height (3.0m above expectedMaxY, never hitting roofs above 10m)
+                float castTop = p.expectedMaxY + 1.8f;
+                if (!Physics.Raycast(new Vector3(p.xz.x, castTop, p.xz.y), Vector3.down, out RaycastHit hit, 5f, ~0, QueryTriggerInteraction.Ignore))
+                    throw new Exception($"Geometry probe failed (no floor found) for {p.label} at {p.xz}");
+                if (hit.point.y < p.expectedMinY || hit.point.y > p.expectedMaxY)
+                    throw new Exception($"Geometry probe height out of range for {p.label}: got y={hit.point.y:0.00} on {hit.collider.name}, expected [{p.expectedMinY:0.00}..{p.expectedMaxY:0.00}]");
+            }
+        }
+
+        private static void VerifyPbrMaterials()
+        {
+            Material[] pbrMats =
+            {
+                MaterialLibrary.GetGridFloor(),
+                MaterialLibrary.GetConcreteWall(),
+                MaterialLibrary.GetGunMetalPbr("Verify_GunSteel", Color.gray),
+                MaterialLibrary.GetWeaponWoodPbr("Verify_GunWood", Color.white),
+                MaterialLibrary.GetPbrSet("Verify_Roof", "clay_roof_tiles_02", Vector2.one)
+            };
+
+            foreach (Material m in pbrMats)
+            {
+                if (m == null) throw new Exception("Null PBR material returned by MaterialLibrary.");
+                if (m.HasProperty("_BaseMap") && m.GetTexture("_BaseMap") == null)
+                    throw new Exception($"PBR _BaseMap texture missing on material {m.name}");
+                if (m.HasProperty("_BumpMap") && m.GetTexture("_BumpMap") == null)
+                    throw new Exception($"PBR _BumpMap normal map missing on material {m.name}");
+            }
+        }
+
+        private static void VerifyCargoWarehouseAndNight()
+        {
+            ArenaMapBuilder.BuildArena(ArenaMapId.CargoWarehouse, MatchTimeOfDay.Night);
+
+            if (ArenaMapBuilder.SpawnPoints.Count < 10)
+                throw new Exception($"Expected >= 10 spawns on CargoWarehouse, got {ArenaMapBuilder.SpawnPoints.Count}");
+            if (ArenaMapBuilder.LaptopSpawnPoints.Count != 3)
+                throw new Exception("Expected 3 LaptopSpawnPoints on CargoWarehouse.");
+
+            var seenWhWeapons = new HashSet<WeaponId>();
+            foreach (WeaponSpawner ws in WeaponSpawner.AllSpawners)
+                seenWhWeapons.Add(ws.Weapon);
+            foreach (WeaponSpec spec in WeaponDatabase.All())
+            {
+                if (!seenWhWeapons.Contains(spec.Id))
+                    throw new Exception($"CargoWarehouse missing spawner for weapon {spec.Id}");
+            }
+
+            VerifySpawnersClearOfWalls();
+
+            if (GameObject.Find("NightMoon") == null || GameObject.Find("NightSkyBodies") == null)
+                throw new Exception("Night time of day failed to spawn NightMoon / NightSkyBodies.");
+
+            if (DestructibleProp.AllById.Count < 40)
+                throw new Exception($"Expected >= 40 destructible windows/bottles in CargoWarehouse, got {DestructibleProp.AllById.Count}");
+
+            DestructibleProp sampleProp = null;
+            foreach (DestructibleProp dp in DestructibleProp.AllById.Values)
+            {
+                sampleProp = dp;
+                break;
+            }
+            if (sampleProp == null || sampleProp.IsBroken)
+                throw new Exception("Expected intact DestructibleProp.");
+            sampleProp.Shatter(false);
+            if (!sampleProp.IsBroken)
+                throw new Exception("DestructibleProp.Shatter failed to mark prop destroyed.");
+
+            string[] whPacks =
+            {
+                "wh_asphalt", "wh_concrete_floor", "wh_corrugated_iron",
+                "wh_red_brick", "wh_plywood", "wh_rusty_metal"
+            };
+            foreach (string pack in whPacks)
+            {
+                Material m = MaterialLibrary.GetPbrSet("Verify_" + pack, pack, Vector2.one);
+                if (m.HasProperty("_BaseMap") && m.GetTexture("_BaseMap") == null)
+                    throw new Exception($"Warehouse PBR _BaseMap missing for pack {pack}");
+                if (m.HasProperty("_BumpMap") && m.GetTexture("_BumpMap") == null)
+                    throw new Exception($"Warehouse PBR _BumpMap missing for pack {pack}");
+            }
+        }
+
+        private static void VerifyRampSlopes()
+        {
+            Physics.SyncTransforms();
+
+            // (rampName, localDeckSample, localGroundSample, minHeightDelta)
+            (string name, Vector3 deckLocal, Vector3 groundLocal, float minDelta)[] checks =
+            {
+                ("MainBridge_Ramp_N", new Vector3(0f, 0f, -0.38f), new Vector3(0f, 0f, 0.38f), 1.0f),
+                ("MainBridge_Ramp_S", new Vector3(0f, 0f, 0.38f), new Vector3(0f, 0f, -0.38f), 1.0f),
+                ("WestBridge_RampN", new Vector3(0f, 0f, -0.38f), new Vector3(0f, 0f, 0.38f), 0.50f),
+                ("WestBridge_RampS", new Vector3(0f, 0f, 0.38f), new Vector3(0f, 0f, -0.38f), 0.50f),
+                ("EastBridge_RampN", new Vector3(0f, 0f, -0.38f), new Vector3(0f, 0f, 0.38f), 0.60f),
+                ("EastBridge_RampS", new Vector3(0f, 0f, 0.38f), new Vector3(0f, 0f, -0.38f), 0.60f),
+                ("WestCatwalkRamp_S", new Vector3(0f, 0f, 0.38f), new Vector3(0f, 0f, -0.38f), 1.2f),
+                ("WestCatwalkRamp_N", new Vector3(0f, 0f, -0.38f), new Vector3(0f, 0f, 0.38f), 1.2f),
+                ("SniperRamp_West", new Vector3(0.38f, 0f, 0f), new Vector3(-0.38f, 0f, 0f), 2.5f),
+                ("SniperRamp_East", new Vector3(-0.38f, 0f, 0f), new Vector3(0.38f, 0f, 0f), 2.5f)
+            };
+
+            foreach (var c in checks)
+            {
+                GameObject go = GameObject.Find(c.name);
+                if (go == null) throw new Exception($"Missing ramp {c.name}");
+                Collider col = go.GetComponent<Collider>();
+                if (col == null) throw new Exception($"Missing collider on ramp {c.name}");
+
+                Vector3 deckWorld = go.transform.TransformPoint(c.deckLocal);
+                Vector3 groundWorld = go.transform.TransformPoint(c.groundLocal);
+
+                if (!col.Raycast(new Ray(deckWorld + Vector3.up * 6f, Vector3.down), out RaycastHit deckHit, 12f))
+                    throw new Exception($"Raycast failed at deck end of {c.name}");
+                if (!col.Raycast(new Ray(groundWorld + Vector3.up * 6f, Vector3.down), out RaycastHit groundHit, 12f))
+                    throw new Exception($"Raycast failed at ground end of {c.name}");
+
+                float delta = deckHit.point.y - groundHit.point.y;
+                if (delta < c.minDelta)
+                    throw new Exception($"Ramp {c.name} slopes WRONG WAY or is too flat! deckY={deckHit.point.y:0.00}, groundY={groundHit.point.y:0.00}, delta={delta:0.00}");
+            }
         }
 
         private static void VerifyUdpLoopback()
@@ -233,7 +520,8 @@ namespace IronSight.Editor
                     throw new Exception("ConnectRequest fields mismatch.");
             }
 
-            byte[] acc = UdpPacket.BuildConnectAccept(202, 2, 15, MatchMode.GunGame, 1, "HostTester");
+            byte[] acc = UdpPacket.BuildConnectAccept(202, 2, 15, MatchMode.GunGame, 1, "HostTester",
+                (byte)ArenaMapId.CargoWarehouse, (byte)MatchTimeOfDay.Night);
             serverSock.SendTo(acc, fromClient);
 
             EndPoint fromServer = new IPEndPoint(IPAddress.Any, 0);
@@ -246,6 +534,12 @@ namespace IronSight.Editor
                     throw new Exception("Unexpected UDP ConnectAccept.");
                 byte assigned = accReader.ReadByte();
                 if (assigned != 2) throw new Exception("Expected assignedId 2.");
+                accReader.ReadUInt16();
+                accReader.ReadByte();
+                accReader.ReadByte();
+                accReader.ReadString();
+                if (accReader.ReadByte() != (byte)ArenaMapId.CargoWarehouse || accReader.ReadByte() != (byte)MatchTimeOfDay.Night)
+                    throw new Exception("ConnectAccept map/timeOfDay round-trip mismatch.");
             }
         }
 
@@ -424,6 +718,38 @@ namespace IronSight.Editor
             }
 
             Debug.Log($"[IronSight] Windows build succeeded: {exePath} ({report.summary.totalSize / (1024 * 1024)} MB)");
+        }
+
+        [MenuItem("IronSight/4. Build macOS Standalone (.app)")]
+        public static void BuildMacOSRelease()
+        {
+            if (!BuildPipeline.IsBuildTargetSupported(BuildTargetGroup.Standalone, BuildTarget.StandaloneOSX))
+            {
+                throw new Exception("Mac Build Support (StandaloneOSX) module is not installed in this Unity Editor.");
+            }
+
+            GenerateAndAssignRifleIcon();
+            VerifyAllSystems();
+
+            string buildDir = Path.Combine(Directory.GetCurrentDirectory(), "Builds", "IronSightFPS_macOS");
+            Directory.CreateDirectory(buildDir);
+            string appPath = Path.Combine(buildDir, "IronSightFPS.app");
+
+            var options = new BuildPlayerOptions
+            {
+                scenes = new[] { "Assets/Scenes/SampleScene.unity" },
+                locationPathName = appPath,
+                target = BuildTarget.StandaloneOSX,
+                options = BuildOptions.None
+            };
+
+            BuildReport report = BuildPipeline.BuildPlayer(options);
+            if (report.summary.result != BuildResult.Succeeded)
+            {
+                throw new Exception($"macOS build failed: {report.summary.result}, errors={report.summary.totalErrors}");
+            }
+
+            Debug.Log($"[IronSight] macOS build succeeded: {appPath} ({report.summary.totalSize / (1024 * 1024)} MB)");
         }
     }
 }

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using IronSight.Core;
+using IronSight.Map;
 using IronSight.Networking;
 using IronSight.Weapons;
 using UnityEngine;
@@ -516,7 +517,15 @@ namespace IronSight.Player
             if (UdpNetworkManager.Instance != null && UdpNetworkManager.Instance.Role == NetworkRole.Client)
             {
                 UdpNetworkManager.Instance.SendClientFire(spec.Id, origin, shotDir, _isAds);
-                if (!spec.IsMelee) SpawnPredictiveTracers(spec, origin, shotDir);
+                if (spec.IsProjectile)
+                {
+                    Vector3 muzzleStart = _isThirdPerson ? _avatar.MuzzleWorldPos : ViewmodelMuzzleWorldPos;
+                    RocketProjectile.Spawn(_avatar.PlayerId, muzzleStart, shotDir, false, null);
+                }
+                else if (!spec.IsMelee)
+                {
+                    SpawnPredictiveTracers(spec, origin, shotDir);
+                }
             }
             else if (GameManager.Instance != null)
             {
@@ -551,6 +560,13 @@ namespace IronSight.Player
                     }
                     if (hit.collider is CharacterController || hit.collider.GetComponentInParent<PlayerAvatar>() != null)
                         continue;
+
+                    DestructibleProp dp = hit.collider.GetComponentInParent<DestructibleProp>();
+                    if (dp != null)
+                    {
+                        dp.Shatter(false);
+                        continue;
+                    }
 
                     end = hit.point;
                     SpawnImpactSparks(hit.point, hit.normal, false, false);
@@ -765,6 +781,14 @@ namespace IronSight.Player
             Vector2 rnd = Random.insideUnitCircle * spread;
             Quaternion q = Quaternion.LookRotation(dir);
             return (q * new Vector3(rnd.x, rnd.y, 1f)).normalized;
+        }
+
+        public void ApplyExplosionShake(float strength)
+        {
+            float s = Mathf.Clamp01(strength);
+            _recoilPitch = Mathf.Min(_recoilPitch + s * 4.5f, 12f);
+            _recoilYaw += Random.Range(-1.8f, 1.8f) * s;
+            _damageRoll += (Random.value > 0.5f ? 1f : -1f) * s * 6.5f;
         }
 
         public static void SpawnTracer(Vector3 start, Vector3 end, Color color)

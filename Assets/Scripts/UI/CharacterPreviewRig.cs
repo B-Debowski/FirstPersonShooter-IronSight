@@ -16,12 +16,13 @@ namespace IronSight.UI
         private Camera _cam;
         private PlayerAvatar _avatar;
         private WeaponId _previewWeapon = WeaponId.AssaultRifle;
+        private float _renderTimer;
 
         public void Initialize()
         {
             transform.position = new Vector3(0f, -500f, 0f);
 
-            Texture = new RenderTexture(512, 640, 16, RenderTextureFormat.ARGB32);
+            Texture = new RenderTexture(448, 560, 16, RenderTextureFormat.ARGB32);
             Texture.Create();
 
             var camGo = new GameObject("PreviewCamera");
@@ -36,6 +37,7 @@ namespace IronSight.UI
             _cam.nearClipPlane = 0.2f;
             _cam.farClipPlane = 18f;
             _cam.targetTexture = Texture;
+            _cam.enabled = false; // Manual 24 Hz render to cut GPU load by 75%+
 
             // Studio pedestal
             GameObject ped = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
@@ -100,7 +102,7 @@ namespace IronSight.UI
 
         public void CyclePreviewWeapon()
         {
-            int next = ((int)_previewWeapon + 1) % 11;
+            int next = ((int)_previewWeapon + 1) % 12;
             _previewWeapon = (WeaponId)next;
             RefreshPreview();
         }
@@ -112,8 +114,21 @@ namespace IronSight.UI
             _avatar.SetCosmetics(
                 EconomyManager.GetEquippedCharSkinIndex(),
                 EconomyManager.GetEquippedHatIndex(),
-                EconomyManager.GetEquippedGlassesIndex());
+                EconomyManager.GetEquippedGlassesIndex(),
+                forceRebuild: true);
             _avatar.SetEquippedWeapon(_previewWeapon, true, true);
+            if (_cam != null && gameObject.activeInHierarchy) _cam.Render();
+        }
+
+        private void Update()
+        {
+            if (_cam == null || !gameObject.activeInHierarchy) return;
+            _renderTimer += Time.unscaledDeltaTime;
+            if (_renderTimer >= 1f / 24f)
+            {
+                _renderTimer = 0f;
+                _cam.Render();
+            }
         }
 
         private void OnDestroy()

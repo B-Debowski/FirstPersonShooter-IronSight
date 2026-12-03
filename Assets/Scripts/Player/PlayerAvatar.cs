@@ -133,9 +133,9 @@ namespace IronSight.Player
                 _nameTag.color = Team == 1 ? new Color(0.55f, 0.82f, 1f) : (Team == 2 ? new Color(1f, 0.58f, 0.55f) : Color.white);
         }
 
-        public void SetCosmetics(byte charSkinIndex, byte hatIndex, byte glassesIndex)
+        public void SetCosmetics(byte charSkinIndex, byte hatIndex, byte glassesIndex, bool forceRebuild = false)
         {
-            if (CharSkinIndex == charSkinIndex && HatIndex == hatIndex && GlassesIndex == glassesIndex)
+            if (!forceRebuild && CharSkinIndex == charSkinIndex && HatIndex == hatIndex && GlassesIndex == glassesIndex)
                 return;
 
             CharSkinIndex = charSkinIndex;
@@ -153,8 +153,8 @@ namespace IronSight.Player
 
         private void BuildVisualAndHitboxes()
         {
-            Material defaultMat = MaterialLibrary.GetSolid("Soldier_Default", _baseSuitColor, 0.25f, 0.45f);
-            Material darkMat = MaterialLibrary.GetSolid("Soldier_Dark", new Color(0.14f, 0.15f, 0.17f), 0.2f, 0.35f);
+            Material defaultMat = MaterialLibrary.GetArmorWeavePbr("Soldier_Default", _baseSuitColor, 0.16f, 0.38f);
+            Material darkMat = MaterialLibrary.GetArmorWeavePbr("Soldier_Dark", new Color(0.14f, 0.15f, 0.17f), 0.14f, 0.34f);
             Material visorMat = MaterialLibrary.GetSolid("Soldier_Visor", new Color(0.1f, 0.85f, 0.95f), 0.7f, 0.9f, new Color(0.05f, 0.45f, 0.55f));
 
             _bodyRoot = new GameObject("BodyRoot").transform;
@@ -253,25 +253,25 @@ namespace IronSight.Player
             {
                 Color trace = hasTeamColor ? teamColor : charSpec.AccentColor;
                 torsoMat = MaterialLibrary.GetCircuitMaterial(charSpec.TorsoColor, trace, $"T{Team}_{CharSkinIndex}");
-                limbMat = MaterialLibrary.GetSolid($"CharLimb_{CharSkinIndex}", charSpec.LimbColor, 0.3f, 0.45f);
+                limbMat = MaterialLibrary.GetArmorWeavePbr($"CharLimb_{CharSkinIndex}", charSpec.LimbColor, 0.28f, 0.44f);
                 headMat = MaterialLibrary.GetCircuitMaterial(charSpec.HelmetColor, trace, $"HT{Team}_{CharSkinIndex}");
                 visorMat = MaterialLibrary.GetSolid($"Visor_Circ_{Team}", trace, 0.5f, 0.9f, trace * 0.8f);
             }
             else if (charSpec.Id == "default")
             {
                 Color suit = hasTeamColor ? teamColor : _baseSuitColor;
-                torsoMat = MaterialLibrary.GetSolid($"Suit_T{Team}_{PlayerId % 6}", suit, 0.25f, 0.45f);
-                limbMat = MaterialLibrary.GetSolid("Soldier_Dark", new Color(0.14f, 0.15f, 0.17f), 0.2f, 0.35f);
-                headMat = MaterialLibrary.GetSolid($"Helmet_T{Team}_{PlayerId % 6}", suit * 0.82f, 0.35f, 0.5f);
+                torsoMat = MaterialLibrary.GetArmorWeavePbr($"Suit_T{Team}_{PlayerId % 6}", suit, 0.16f, 0.40f);
+                limbMat = MaterialLibrary.GetArmorWeavePbr("Soldier_Dark", new Color(0.14f, 0.15f, 0.17f), 0.14f, 0.34f);
+                headMat = MaterialLibrary.GetPaintedMetalPbr($"Helmet_T{Team}_{PlayerId % 6}", suit * 0.82f, 0.42f, 0.52f);
                 visorMat = MaterialLibrary.GetSolid("Soldier_Visor", new Color(0.1f, 0.85f, 0.95f), 0.7f, 0.9f, new Color(0.05f, 0.45f, 0.55f));
             }
             else
             {
                 Color torsoTint = hasTeamColor ? Color.Lerp(charSpec.TorsoColor, teamColor, 0.42f) : charSpec.TorsoColor;
                 Color helmTint = hasTeamColor ? Color.Lerp(charSpec.HelmetColor, teamColor, 0.35f) : charSpec.HelmetColor;
-                torsoMat = MaterialLibrary.GetSolid($"CharTorso_{charSpec.Id}_T{Team}", torsoTint, charSpec.Metallic, 0.55f);
-                limbMat = MaterialLibrary.GetSolid($"CharLimb_{charSpec.Id}", charSpec.LimbColor, charSpec.Metallic * 0.6f, 0.45f);
-                headMat = MaterialLibrary.GetSolid($"CharHead_{charSpec.Id}_T{Team}", helmTint, charSpec.Metallic, 0.6f);
+                torsoMat = MaterialLibrary.GetPaintedMetalPbr($"CharTorso_{charSpec.Id}_T{Team}", torsoTint, charSpec.Metallic, 0.56f);
+                limbMat = MaterialLibrary.GetArmorWeavePbr($"CharLimb_{charSpec.Id}", charSpec.LimbColor, charSpec.Metallic * 0.45f, 0.40f);
+                headMat = MaterialLibrary.GetPaintedMetalPbr($"CharHead_{charSpec.Id}_T{Team}", helmTint, charSpec.Metallic, 0.60f);
                 visorMat = MaterialLibrary.GetSolid($"CharVisor_{charSpec.Id}", charSpec.AccentColor, 0.6f, 0.9f, charSpec.AccentColor * 0.65f);
             }
 
@@ -340,11 +340,20 @@ namespace IronSight.Player
         {
             if (hat == null || hat.Id == "none") return;
 
-            Material mainMat = MaterialLibrary.GetSolid($"HatPrim_{hat.Id}", hat.PrimaryColor, hat.Emissive ? 0.7f : 0.2f, 0.55f);
-            Material accMat = MaterialLibrary.GetSolid(
+            Material mainMat;
+            if (hat.Id == "kasa_straw")
+                mainMat = MaterialLibrary.GetPbrSet($"HatPrim_{hat.Id}", "bamboo_wall", new Vector2(2f, 2f), new Color(1.05f, 0.96f, 0.74f), 0.02f, 0.25f, 1.0f);
+            else if (hat.Id == "cowboy_hat")
+                mainMat = MaterialLibrary.GetPbrSet($"HatPrim_{hat.Id}", "fabric_leather_02", new Vector2(2f, 2f), new Color(0.85f, 0.56f, 0.36f), 0.04f, 0.30f, 1.0f);
+            else if (hat.Id == "shogun_kabuto" || hat.Id == "crown")
+                mainMat = MaterialLibrary.GetPaintedMetalPbr($"HatPrim_{hat.Id}", hat.PrimaryColor, hat.Emissive ? 0.85f : 0.62f, 0.65f);
+            else
+                mainMat = MaterialLibrary.GetArmorWeavePbr($"HatPrim_{hat.Id}", hat.PrimaryColor, 0.10f, 0.35f);
+
+            Material accMat = MaterialLibrary.GetPaintedMetalPbr(
                 $"HatAcc_{hat.Id}",
                 hat.AccentColor,
-                hat.Emissive ? 0.8f : 0.4f,
+                hat.Emissive ? 0.8f : 0.45f,
                 0.7f,
                 hat.Emissive ? hat.AccentColor * 0.65f : (Color?)null);
 
@@ -451,6 +460,8 @@ namespace IronSight.Player
             part.transform.localScale = scale;
             Renderer rend = part.GetComponent<Renderer>();
             rend.sharedMaterial = mat;
+            if (scale.sqrMagnitude < 0.08f)
+                rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             RemoveColliderSafe(part);
             _cosmeticRenderers.Add(rend);
         }
@@ -485,6 +496,8 @@ namespace IronSight.Player
             part.transform.localScale = scale;
             Renderer rend = part.GetComponent<Renderer>();
             rend.sharedMaterial = mat;
+            if (scale.sqrMagnitude < 0.08f)
+                rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             RemoveColliderSafe(part);
             _bodyRenderers.Add(rend);
             return rend;

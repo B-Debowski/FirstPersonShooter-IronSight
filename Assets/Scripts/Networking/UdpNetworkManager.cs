@@ -19,6 +19,13 @@ namespace IronSight.Networking
         Client
     }
 
+    public enum TransportMode
+    {
+        AutoUdp = 0,
+        DirectTcp = 1,
+        RelayRoom = 2
+    }
+
     public struct WorldSnapshotMeta
     {
         public uint Tick;
@@ -77,9 +84,15 @@ namespace IronSight.Networking
         public const int MaxConnectAttemptCount = 45;
 
         public NetworkRole Role { get; private set; } = NetworkRole.None;
+        public TransportMode ActiveTransport { get; private set; } = TransportMode.AutoUdp;
         public byte LocalPlayerId { get; private set; } = 1;
         public int BoundPort { get; private set; } = 7777;
         public string LocalLanIp { get; private set; } = "127.0.0.1";
+        public string PrimaryVpnIp { get; private set; } = "";
+        public string VpnAndLanSummary { get; private set; } = "";
+        public string ActiveRelayServer { get; private set; } = "";
+        public string ActiveRelayRoomCode { get; private set; } = "";
+        public string RelayStatusText { get; private set; } = "";
         public string PublicEndPointText { get; private set; } = "Not bound";
         public string NatTypeText { get; private set; } = "Open Host or Check STUN first";
         public bool IsSymmetricNat { get; private set; }
@@ -87,13 +100,68 @@ namespace IronSight.Networking
         public bool IsConnectedToHost { get; private set; }
         public bool IsConnecting => Role == NetworkRole.Client && _isConnecting && !IsConnectedToHost;
         public int ConnectAttemptCount => _connectAttempts;
-        public string TargetHostDisplay => _hostEndPoint != null ? _hostEndPoint.ToString() : "";
+        public string TargetHostDisplay => _hostEndPoint != null
+            ? (ActiveTransport == TransportMode.RelayRoom ? $"Relay Room {ActiveRelayRoomCode} @ {ActiveRelayServer}" : _hostEndPoint.ToString())
+            : "";
         public ushort CurrentPingMs { get; private set; }
         public string LastStatusMessage { get; private set; } = "";
 
+        private sealed class TcpConnState
+        {
+            public TcpClient Client;
+            public NetworkStream Stream;
+            public IPEndPoint SyntheticOrRemoteEndPoint;
+            public readonly object WriteLock = new object();
+        }
+
         private Socket _socket;
+        private Socket _socketV6;
+        private TcpListener _tcpListener;
         private Thread _recvThread;
+        private Thread _recvV6Thread;
+        private Thread _tcpAcceptThread;
+        private TcpConnState _directTcpClient;
+        private TcpConnState _relayConn;
         private volatile bool _running;
+        private volatile bool _tcpStreamConnecting;
+        private volatile string _pendingAsyncDisconnectMsg;
+        private int _tcpAcceptSeq;
+
+        private readonly ConcurrentDictionaryStub _tcpPeers = new ConcurrentDictionaryStub();
+        private sealed class ConcurrentDictionaryStub
+        {
+            private readonly object _sync = new object();
+            private readonly Dictionary<string, TcpConnState> _map = new Dictionary<string, TcpConnState>();
+
+            public void Set(string key, TcpConnState conn)
+            {
+                lock (_sync) { _map[key] = conn; }
+            }
+
+            public bool TryGet(string key, out TcpConnState conn)
+            {
+                lock (_sync) { return _map.TryGetValue(key, out conn); }
+            }
+
+            public void Remove(string key)
+            {
+                lock (_sync) { _map.Remove(key); }
+            }
+
+            public void CloseAll()
+            {
+                List<TcpConnState> list;
+                lock (_sync)
+                {
+                    list = new List<TcpConnState>(_map.Values);
+                    _map.Clear();
+                }
+                foreach (TcpConnState c in list)
+                {
+                    try { c.Client?.Close(); } catch { }
+                }
+            }
+        }
 
         private readonly ConcurrentQueue<IncomingRaw> _inbox = new ConcurrentQueue<IncomingRaw>();
         private readonly Dictionary<string, RemotePeerInfo> _peersByEndpoint = new Dictionary<string, RemotePeerInfo>();
@@ -120,7 +188,7 @@ namespace IronSight.Networking
         private byte _nextAssignablePlayerId = 2;
 
         // Events consumed by GameManager / UI
-        public event Action<byte, ushort, MatchMode, byte, string> OnConnectAccepted; // localId, targetKills, mode, hostId, hostName
+        public event Action<byte, ushort, MatchMode, byte, string, Core.ArenaMapId, Core.MatchTimeOfDay> OnConnectAccepted; // localId, targetKills, mode, hostId, hostName, map, tod
         public event Action<string> OnConnectRejected;
         public event Action<string> OnDisconnected;
         public event Action<RemotePeerInfo> OnPeerConnected;
@@ -137,6 +205,9 @@ namespace IronSight.Networking
         public event Action<uint, WeaponId, Vector3, float> OnWeaponDropSpawn;
         public event Action<byte, uint, WeaponId> OnWeaponDropPickupGranted;
         public event Action<bool, byte, string> OnMatchStateEvent;
+        public event Action<byte, WeaponId, Vector3, Vector3, Vector3, bool> OnWorldShotEffect;
+        public event Action<byte, Vector3, Vector3> OnRocketExplosion;
+        public event Action<ushort> OnPropDestroyed;
         public event Action OnNatInfoUpdated;
 
         public IReadOnlyDictionary<byte, RemotePeerInfo> Peers => _peersById;
@@ -187,7 +258,6 @@ namespace IronSight.Networking
             _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             _socket.ReceiveBufferSize = 1024 * 512;
             _socket.SendBufferSize = 1024 * 512;
-            // Disable Windows ICMP Port Unreachable SocketException (SIO_UDP_CONNRESET)
             try
             {
                 const int SIO_UDP_CONNRESET = -1744830452;
@@ -197,6 +267,25 @@ namespace IronSight.Networking
 
             _socket.Bind(new IPEndPoint(IPAddress.Any, bindPort));
             BoundPort = ((IPEndPoint)_socket.LocalEndPoint).Port;
+
+            // Optional parallel IPv6 UDP socket so IPv6 hosts/clients work without breaking IPv4 STUN
+            try
+            {
+                if (Socket.OSSupportsIPv6)
+                {
+                    _socketV6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp);
+                    _socketV6.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, true);
+                    _socketV6.ReceiveBufferSize = 1024 * 256;
+                    _socketV6.SendBufferSize = 1024 * 256;
+                    _socketV6.Bind(new IPEndPoint(IPAddress.IPv6Any, bindPort == 0 ? 0 : BoundPort));
+                }
+            }
+            catch
+            {
+                try { _socketV6?.Close(); } catch { }
+                _socketV6 = null;
+            }
+
             _stunObservedByServer.Clear();
             IsSymmetricNat = false;
             PublicEndPointText = "Probing STUN...";
@@ -204,7 +293,7 @@ namespace IronSight.Networking
             _nextStunKeepaliveTime = Time.realtimeSinceStartupAsDouble + 12.0;
         }
 
-        public bool StartHost(int port, out string error)
+        public bool StartHost(int port, out string error, string relayServer = null)
         {
             Shutdown();
             error = null;
@@ -218,25 +307,61 @@ namespace IronSight.Networking
             try
             {
                 OpenAndBindSocket(port);
+                StartTcpHostListener(port);
+
                 Role = NetworkRole.Host;
+                ActiveTransport = TransportMode.AutoUdp;
                 LocalPlayerId = 1;
                 IsConnectedToHost = true;
                 _isConnecting = false;
                 _nextAssignablePlayerId = 2;
                 LocalLanIp = NatHelper.GetLocalLanIp();
-                UpnpStatusText = "Attempting UPnP port map...";
-                LastStatusMessage = $"Hosting UDP on {LocalLanIp}:{BoundPort}";
+                PrimaryVpnIp = NatHelper.GetPrimaryVpnIp() ?? "";
+                VpnAndLanSummary = NatHelper.FormatHostAddressSummary(BoundPort);
+                UpnpStatusText = "Attempting UPnP TCP+UDP map...";
+                ActiveRelayServer = string.IsNullOrWhiteSpace(relayServer) ? "" : relayServer.Trim();
+                ActiveRelayRoomCode = "";
+                RelayStatusText = string.IsNullOrEmpty(ActiveRelayServer) ? "" : "Connecting to Relay...";
+                LastStatusMessage = $"Hosting UDP+TCP on {VpnAndLanSummary}";
 
                 StartReceiveThread();
                 ProbeStunOnActiveSocket();
                 ProbeUpnpAsync(BoundPort, LocalLanIp);
+
+                if (!string.IsNullOrEmpty(ActiveRelayServer))
+                {
+                    StartHostRelayAsync(ActiveRelayServer);
+                }
                 return true;
             }
             catch (Exception ex)
             {
-                error = "Failed to bind UDP port " + port + ": " + ex.Message;
+                error = "Failed to bind port " + port + ": " + ex.Message;
                 Shutdown();
                 return false;
+            }
+        }
+
+        private void StartTcpHostListener(int port)
+        {
+            try
+            {
+                if (Socket.OSSupportsIPv6)
+                {
+                    _tcpListener = new TcpListener(IPAddress.IPv6Any, port);
+                    _tcpListener.Server.DualMode = true;
+                }
+                else
+                {
+                    _tcpListener = new TcpListener(IPAddress.Any, port);
+                }
+                _tcpListener.Start();
+            }
+            catch
+            {
+                try { _tcpListener?.Stop(); } catch { }
+                _tcpListener = new TcpListener(IPAddress.Any, port);
+                _tcpListener.Start();
             }
         }
 
@@ -284,16 +409,78 @@ namespace IronSight.Networking
             }
         }
 
-        public bool StartClient(string hostAddress, int port, string playerName, out string error, int localBindPort = 0, byte preferredTeam = 0)
+        public bool StartClient(
+            string hostAddress,
+            int port,
+            string playerName,
+            out string error,
+            int localBindPort = 0,
+            byte preferredTeam = 0,
+            TransportMode transport = TransportMode.AutoUdp,
+            string roomCode = null)
         {
             error = null;
+
+            if (transport == TransportMode.RelayRoom)
+            {
+                string cleanCode = string.IsNullOrWhiteSpace(roomCode) ? "" : roomCode.Trim().ToUpperInvariant();
+                if (cleanCode.Length < 3)
+                {
+                    error = "Enter a valid Relay Room Code (e.g. 6 characters from Host).";
+                    return false;
+                }
+                if (!NatHelper.TryResolveEndPoint(hostAddress, 7778, out IPEndPoint relayEp, out error))
+                    return false;
+
+                Shutdown();
+                Role = NetworkRole.Client;
+                ActiveTransport = TransportMode.RelayRoom;
+                ActiveRelayServer = hostAddress.Trim();
+                ActiveRelayRoomCode = cleanCode;
+                _hostEndPoint = RelaySlotToEndPoint(0);
+                _hostLastHeardTime = Time.realtimeSinceStartupAsDouble;
+                _pendingClientName = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName;
+                _pendingPreferredTeam = preferredTeam;
+                IsConnectedToHost = false;
+                _isConnecting = true;
+                _tcpStreamConnecting = true;
+                _running = true;
+                _connectAttempts = 0;
+                _nextConnectRetryTime = 0;
+                _lastServerSnapshotTick = 0;
+                LastStatusMessage = $"Joining Relay room {cleanCode}...";
+                StartClientRelayAsync(relayEp, cleanCode);
+                return true;
+            }
 
             if (!NatHelper.TryResolveEndPoint(hostAddress, port, out IPEndPoint targetEp, out error))
             {
                 return false;
             }
 
-            bool reusePreBound = Role == NetworkRole.Client && _socket != null && !IsConnectedToHost && !_isConnecting
+            if (transport == TransportMode.DirectTcp)
+            {
+                Shutdown();
+                Role = NetworkRole.Client;
+                ActiveTransport = TransportMode.DirectTcp;
+                _hostEndPoint = targetEp;
+                _hostLastHeardTime = Time.realtimeSinceStartupAsDouble;
+                _pendingClientName = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName;
+                _pendingPreferredTeam = preferredTeam;
+                IsConnectedToHost = false;
+                _isConnecting = true;
+                _tcpStreamConnecting = true;
+                _running = true;
+                _connectAttempts = 0;
+                _nextConnectRetryTime = 0;
+                _lastServerSnapshotTick = 0;
+                LastStatusMessage = $"Opening TCP stream to {targetEp}...";
+                StartClientDirectTcpAsync(targetEp);
+                return true;
+            }
+
+            bool reusePreBound = Role == NetworkRole.Client && ActiveTransport == TransportMode.AutoUdp
+                && _socket != null && !IsConnectedToHost && !_isConnecting
                 && (localBindPort <= 0 || localBindPort == BoundPort);
 
             try
@@ -314,18 +501,20 @@ namespace IronSight.Networking
                 }
 
                 Role = NetworkRole.Client;
+                ActiveTransport = TransportMode.AutoUdp;
                 _hostEndPoint = targetEp;
                 _hostLastHeardTime = Time.realtimeSinceStartupAsDouble;
                 _pendingClientName = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName;
                 _pendingPreferredTeam = preferredTeam;
                 IsConnectedToHost = false;
                 _isConnecting = true;
+                _tcpStreamConnecting = false;
                 _connectAttempts = 0;
                 _nextConnectRetryTime = 0;
                 _lastServerSnapshotTick = 0;
                 _punchTargets[targetEp.ToString()] = (targetEp, Time.realtimeSinceStartupAsDouble + 30.0);
                 SendRaw(UdpPacket.BuildPunchHello(), targetEp);
-                LastStatusMessage = $"Connecting to {targetEp}...";
+                LastStatusMessage = $"Connecting via UDP to {targetEp}...";
 
                 SendConnectRequest();
                 return true;
@@ -379,7 +568,7 @@ namespace IronSight.Networking
 
         public void Shutdown()
         {
-            if (Role == NetworkRole.Client && IsConnectedToHost && _socket != null && _hostEndPoint != null)
+            if (Role == NetworkRole.Client && IsConnectedToHost && _hostEndPoint != null)
             {
                 try
                 {
@@ -388,7 +577,7 @@ namespace IronSight.Networking
                 }
                 catch { }
             }
-            else if (Role == NetworkRole.Host && _socket != null)
+            else if (Role == NetworkRole.Host)
             {
                 foreach (RemotePeerInfo peer in _peersById.Values)
                 {
@@ -402,14 +591,43 @@ namespace IronSight.Networking
             }
 
             _running = false;
+            _tcpStreamConnecting = false;
+            _pendingAsyncDisconnectMsg = null;
+
             try { _socket?.Close(); } catch { }
             _socket = null;
 
+            try { _socketV6?.Close(); } catch { }
+            _socketV6 = null;
+
+            try { _tcpListener?.Stop(); } catch { }
+            _tcpListener = null;
+
+            try { _directTcpClient?.Client?.Close(); } catch { }
+            _directTcpClient = null;
+
+            try { _relayConn?.Client?.Close(); } catch { }
+            _relayConn = null;
+
+            _tcpPeers.CloseAll();
+
             if (_recvThread != null && _recvThread.IsAlive)
             {
-                try { _recvThread.Join(150); } catch { }
+                try { _recvThread.Join(120); } catch { }
             }
             _recvThread = null;
+
+            if (_recvV6Thread != null && _recvV6Thread.IsAlive)
+            {
+                try { _recvV6Thread.Join(120); } catch { }
+            }
+            _recvV6Thread = null;
+
+            if (_tcpAcceptThread != null && _tcpAcceptThread.IsAlive)
+            {
+                try { _tcpAcceptThread.Join(120); } catch { }
+            }
+            _tcpAcceptThread = null;
 
             while (_inbox.TryDequeue(out _)) { }
             _peersByEndpoint.Clear();
@@ -421,12 +639,15 @@ namespace IronSight.Networking
             _punchTargets.Clear();
 
             Role = NetworkRole.None;
+            ActiveTransport = TransportMode.AutoUdp;
             IsConnectedToHost = false;
             _isConnecting = false;
             _hostEndPoint = null;
             CurrentPingMs = 0;
             _connectAttempts = 0;
             _lastServerSnapshotTick = 0;
+            ActiveRelayRoomCode = "";
+            RelayStatusText = "";
             PublicEndPointText = "Not bound";
             NatTypeText = "Open Host or Check STUN first";
             IsSymmetricNat = false;
@@ -441,6 +662,26 @@ namespace IronSight.Networking
                 Name = "IronSight_UDP_Recv"
             };
             _recvThread.Start();
+
+            if (_socketV6 != null)
+            {
+                _recvV6Thread = new Thread(ReceiveV6Loop)
+                {
+                    IsBackground = true,
+                    Name = "IronSight_UDP6_Recv"
+                };
+                _recvV6Thread.Start();
+            }
+
+            if (_tcpListener != null)
+            {
+                _tcpAcceptThread = new Thread(TcpAcceptLoop)
+                {
+                    IsBackground = true,
+                    Name = "IronSight_TCP_Accept"
+                };
+                _tcpAcceptThread.Start();
+            }
         }
 
         private void ReceiveLoop()
@@ -479,13 +720,434 @@ namespace IronSight.Networking
             }
         }
 
+        private void ReceiveV6Loop()
+        {
+            byte[] buffer = new byte[4096];
+            while (_running && _socketV6 != null)
+            {
+                try
+                {
+                    EndPoint senderEp = new IPEndPoint(IPAddress.IPv6Any, 0);
+                    int received = _socketV6.ReceiveFrom(buffer, ref senderEp);
+                    if (received > 0 && senderEp is IPEndPoint ipEp)
+                    {
+                        byte[] copy = new byte[received];
+                        Buffer.BlockCopy(buffer, 0, copy, 0, received);
+                        _inbox.Enqueue(new IncomingRaw
+                        {
+                            Data = copy,
+                            Length = received,
+                            Sender = ipEp
+                        });
+                    }
+                }
+                catch (SocketException)
+                {
+                    if (!_running) break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                catch
+                {
+                    if (!_running) break;
+                }
+            }
+        }
+
+        private void TcpAcceptLoop()
+        {
+            while (_running && _tcpListener != null)
+            {
+                try
+                {
+                    TcpClient client = _tcpListener.AcceptTcpClient();
+                    client.NoDelay = true;
+                    int seq = Interlocked.Increment(ref _tcpAcceptSeq);
+                    IPAddress remoteAddr = (client.Client.RemoteEndPoint as IPEndPoint)?.Address ?? IPAddress.Loopback;
+                    if (remoteAddr.IsIPv4MappedToIPv6) remoteAddr = remoteAddr.MapToIPv4();
+                    int syntheticPort = 58000 + (seq % 7000);
+                    IPEndPoint keyEp = new IPEndPoint(remoteAddr, syntheticPort);
+
+                    var conn = new TcpConnState
+                    {
+                        Client = client,
+                        Stream = client.GetStream(),
+                        SyntheticOrRemoteEndPoint = keyEp
+                    };
+                    string keyStr = keyEp.ToString();
+                    _tcpPeers.Set(keyStr, conn);
+
+                    var readerThread = new Thread(() => ReadTcpFramesLoop(conn, keyStr))
+                    {
+                        IsBackground = true,
+                        Name = "IronSight_TCP_Peer_" + seq
+                    };
+                    readerThread.Start();
+                }
+                catch (SocketException)
+                {
+                    if (!_running) break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                catch
+                {
+                    if (!_running) break;
+                }
+            }
+        }
+
+        private void ReadTcpFramesLoop(TcpConnState conn, string peerMapKey)
+        {
+            byte[] lenHdr = new byte[2];
+            try
+            {
+                while (_running && conn.Stream != null)
+                {
+                    if (!ReadExactBytes(conn.Stream, lenHdr, 2)) break;
+                    int payloadLen = lenHdr[0] | (lenHdr[1] << 8);
+                    if (payloadLen <= 0 || payloadLen > 8192) break;
+
+                    byte[] payload = new byte[payloadLen];
+                    if (!ReadExactBytes(conn.Stream, payload, payloadLen)) break;
+
+                    _inbox.Enqueue(new IncomingRaw
+                    {
+                        Data = payload,
+                        Length = payloadLen,
+                        Sender = conn.SyntheticOrRemoteEndPoint
+                    });
+                }
+            }
+            catch { }
+            finally
+            {
+                if (!string.IsNullOrEmpty(peerMapKey)) _tcpPeers.Remove(peerMapKey);
+                try { conn.Client?.Close(); } catch { }
+            }
+        }
+
+        private async void StartClientDirectTcpAsync(IPEndPoint targetEp)
+        {
+            try
+            {
+                var client = new TcpClient(targetEp.AddressFamily);
+                client.NoDelay = true;
+                Task connTask = client.ConnectAsync(targetEp.Address, targetEp.Port);
+                if (await Task.WhenAny(connTask, Task.Delay(5000)) != connTask || !client.Connected)
+                {
+                    try { client.Close(); } catch { }
+                    if (_running)
+                        _pendingAsyncDisconnectMsg = $"TCP connect to {targetEp} timed out (port blocked / closed or offline).";
+                    return;
+                }
+
+                if (!_running)
+                {
+                    try { client.Close(); } catch { }
+                    return;
+                }
+
+                var conn = new TcpConnState
+                {
+                    Client = client,
+                    Stream = client.GetStream(),
+                    SyntheticOrRemoteEndPoint = targetEp
+                };
+                _directTcpClient = conn;
+                _tcpStreamConnecting = false;
+                _hostLastHeardTime = Time.realtimeSinceStartupAsDouble;
+                _nextConnectRetryTime = 0;
+
+                var t = new Thread(() =>
+                {
+                    ReadTcpFramesLoop(conn, null);
+                    if (_running && Role == NetworkRole.Client && !IsConnectedToHost)
+                        _pendingAsyncDisconnectMsg = "TCP connection closed by remote host.";
+                })
+                {
+                    IsBackground = true,
+                    Name = "IronSight_TCP_Client"
+                };
+                t.Start();
+            }
+            catch (Exception ex)
+            {
+                if (_running)
+                    _pendingAsyncDisconnectMsg = "TCP connection failed: " + ex.Message;
+            }
+        }
+
+        private async void StartHostRelayAsync(string relayServer)
+        {
+            if (!NatHelper.TryResolveEndPoint(relayServer, 7778, out IPEndPoint relayEp, out string err))
+            {
+                RelayStatusText = "Relay invalid: " + err;
+                OnNatInfoUpdated?.Invoke();
+                return;
+            }
+
+            try
+            {
+                var client = new TcpClient(relayEp.AddressFamily);
+                client.NoDelay = true;
+                Task connTask = client.ConnectAsync(relayEp.Address, relayEp.Port);
+                if (await Task.WhenAny(connTask, Task.Delay(5000)) != connTask || !client.Connected)
+                {
+                    try { client.Close(); } catch { }
+                    RelayStatusText = $"Relay {relayEp} unreachable";
+                    OnNatInfoUpdated?.Invoke();
+                    return;
+                }
+
+                if (!_running)
+                {
+                    try { client.Close(); } catch { }
+                    return;
+                }
+
+                NetworkStream stream = client.GetStream();
+                byte[] cmd = System.Text.Encoding.ASCII.GetBytes("HOST\n");
+                await stream.WriteAsync(cmd, 0, cmd.Length);
+                string reply = await Task.Run(() => ReadAsciiLine(stream));
+                if (string.IsNullOrEmpty(reply) || !reply.StartsWith("OK "))
+                {
+                    try { client.Close(); } catch { }
+                    RelayStatusText = "Relay error: " + (reply ?? "closed");
+                    OnNatInfoUpdated?.Invoke();
+                    return;
+                }
+
+                ActiveRelayRoomCode = reply.Substring(3).Trim().ToUpperInvariant();
+                RelayStatusText = $"RELAY ROOM CODE: {ActiveRelayRoomCode}";
+                _relayConn = new TcpConnState
+                {
+                    Client = client,
+                    Stream = stream,
+                    SyntheticOrRemoteEndPoint = relayEp
+                };
+                OnNatInfoUpdated?.Invoke();
+
+                var t = new Thread(() => ReadRelayFramesLoop(_relayConn, isHost: true))
+                {
+                    IsBackground = true,
+                    Name = "IronSight_Relay_Host"
+                };
+                t.Start();
+            }
+            catch (Exception ex)
+            {
+                RelayStatusText = "Relay failed: " + ex.Message;
+                OnNatInfoUpdated?.Invoke();
+            }
+        }
+
+        private async void StartClientRelayAsync(IPEndPoint relayEp, string roomCode)
+        {
+            try
+            {
+                var client = new TcpClient(relayEp.AddressFamily);
+                client.NoDelay = true;
+                Task connTask = client.ConnectAsync(relayEp.Address, relayEp.Port);
+                if (await Task.WhenAny(connTask, Task.Delay(5000)) != connTask || !client.Connected)
+                {
+                    try { client.Close(); } catch { }
+                    if (_running)
+                        _pendingAsyncDisconnectMsg = $"Relay server {relayEp} unreachable.";
+                    return;
+                }
+
+                if (!_running)
+                {
+                    try { client.Close(); } catch { }
+                    return;
+                }
+
+                NetworkStream stream = client.GetStream();
+                byte[] cmd = System.Text.Encoding.ASCII.GetBytes($"JOIN {roomCode}\n");
+                await stream.WriteAsync(cmd, 0, cmd.Length);
+                string reply = await Task.Run(() => ReadAsciiLine(stream));
+                if (string.IsNullOrEmpty(reply) || !reply.StartsWith("OK "))
+                {
+                    try { client.Close(); } catch { }
+                    if (_running)
+                        _pendingAsyncDisconnectMsg = "Relay join failed: " + (reply ?? "Room not found");
+                    return;
+                }
+
+                _relayConn = new TcpConnState
+                {
+                    Client = client,
+                    Stream = stream,
+                    SyntheticOrRemoteEndPoint = relayEp
+                };
+                _tcpStreamConnecting = false;
+                _hostLastHeardTime = Time.realtimeSinceStartupAsDouble;
+                _nextConnectRetryTime = 0;
+
+                var t = new Thread(() =>
+                {
+                    ReadRelayFramesLoop(_relayConn, isHost: false);
+                    if (_running && Role == NetworkRole.Client && !IsConnectedToHost)
+                        _pendingAsyncDisconnectMsg = "Disconnected from Relay room.";
+                })
+                {
+                    IsBackground = true,
+                    Name = "IronSight_Relay_Client"
+                };
+                t.Start();
+            }
+            catch (Exception ex)
+            {
+                if (_running)
+                    _pendingAsyncDisconnectMsg = "Relay error: " + ex.Message;
+            }
+        }
+
+        private void ReadRelayFramesLoop(TcpConnState conn, bool isHost)
+        {
+            byte[] hdr = new byte[4];
+            try
+            {
+                while (_running && conn.Stream != null)
+                {
+                    if (!ReadExactBytes(conn.Stream, hdr, 4)) break;
+                    ushort slot = (ushort)(hdr[0] | (hdr[1] << 8));
+                    int payloadLen = hdr[2] | (hdr[3] << 8);
+                    if (payloadLen <= 0 || payloadLen > 8192) break;
+
+                    byte[] payload = new byte[payloadLen];
+                    if (!ReadExactBytes(conn.Stream, payload, payloadLen)) break;
+
+                    IPEndPoint sender = isHost ? RelaySlotToEndPoint(slot) : RelaySlotToEndPoint(0);
+                    _inbox.Enqueue(new IncomingRaw
+                    {
+                        Data = payload,
+                        Length = payloadLen,
+                        Sender = sender
+                    });
+                }
+            }
+            catch { }
+            finally
+            {
+                try { conn.Client?.Close(); } catch { }
+            }
+        }
+
+        private static string ReadAsciiLine(NetworkStream stream)
+        {
+            var bytes = new List<byte>(64);
+            while (bytes.Count < 256)
+            {
+                int b = stream.ReadByte();
+                if (b < 0) break;
+                if (b == '\n') break;
+                if (b != '\r') bytes.Add((byte)b);
+            }
+            return bytes.Count == 0 ? null : System.Text.Encoding.ASCII.GetString(bytes.ToArray());
+        }
+
+        public static bool ReadExactBytes(Stream stream, byte[] buf, int count)
+        {
+            int offset = 0;
+            while (offset < count)
+            {
+                int read = stream.Read(buf, offset, count - offset);
+                if (read <= 0) return false;
+                offset += read;
+            }
+            return true;
+        }
+
+        public static byte[] BuildFramedPacket(byte[] data, ushort relaySlot = 0, bool includeRelaySlot = false)
+        {
+            int hdr = includeRelaySlot ? 4 : 2;
+            byte[] frame = new byte[hdr + data.Length];
+            int idx = 0;
+            if (includeRelaySlot)
+            {
+                frame[idx++] = (byte)(relaySlot & 0xFF);
+                frame[idx++] = (byte)((relaySlot >> 8) & 0xFF);
+            }
+            frame[idx++] = (byte)(data.Length & 0xFF);
+            frame[idx++] = (byte)((data.Length >> 8) & 0xFF);
+            Buffer.BlockCopy(data, 0, frame, idx, data.Length);
+            return frame;
+        }
+
+        public static IPEndPoint RelaySlotToEndPoint(ushort slot)
+        {
+            return new IPEndPoint(new IPAddress(new byte[] { 240, 0, (byte)((slot >> 8) & 0xFF), (byte)(slot & 0xFF) }), 7000);
+        }
+
+        public static bool IsRelaySyntheticEndpoint(IPEndPoint ep, out ushort slot)
+        {
+            slot = 0;
+            if (ep == null || ep.AddressFamily != AddressFamily.InterNetwork) return false;
+            byte[] b = ep.Address.GetAddressBytes();
+            if (b.Length == 4 && b[0] == 240 && b[1] == 0)
+            {
+                slot = (ushort)((b[2] << 8) | b[3]);
+                return true;
+            }
+            return false;
+        }
+
+        public static bool RunTcpFramingLoopbackSelfTest()
+        {
+            try
+            {
+                var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+                using var client = new TcpClient();
+                client.NoDelay = true;
+                client.Connect(IPAddress.Loopback, port);
+                using TcpClient serverClient = listener.AcceptTcpClient();
+                listener.Stop();
+
+                byte[] samplePayload = UdpPacket.BuildPing(12.345);
+                byte[] framed = BuildFramedPacket(samplePayload, relaySlot: 42, includeRelaySlot: true);
+                client.GetStream().Write(framed, 0, framed.Length);
+
+                NetworkStream s = serverClient.GetStream();
+                byte[] hdr = new byte[4];
+                if (!ReadExactBytes(s, hdr, 4)) return false;
+                ushort slot = (ushort)(hdr[0] | (hdr[1] << 8));
+                int len = hdr[2] | (hdr[3] << 8);
+                if (slot != 42 || len != samplePayload.Length) return false;
+                byte[] rx = new byte[len];
+                if (!ReadExactBytes(s, rx, len)) return false;
+                return UdpPacket.TryReadHeader(rx, rx.Length, out PacketType t, out _, out BinaryReader br) && t == PacketType.Ping && br != null;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private void Update()
         {
             if (Role == NetworkRole.None || Role == NetworkRole.Solo) return;
 
+            if (!string.IsNullOrEmpty(_pendingAsyncDisconnectMsg))
+            {
+                string err = _pendingAsyncDisconnectMsg;
+                _pendingAsyncDisconnectMsg = null;
+                Shutdown();
+                OnDisconnected?.Invoke(err);
+                return;
+            }
+
             double now = Time.realtimeSinceStartupAsDouble;
 
-            // Drain incoming UDP packets
+            // Drain incoming UDP/TCP/Relay packets
             int safety = 0;
             while (safety++ < 256 && _inbox.TryDequeue(out IncomingRaw raw))
             {
@@ -495,8 +1157,8 @@ namespace IronSight.Networking
             // Resend unacked reliable events
             UpdateReliableResends(now);
 
-            // Periodic hole-punch pulses to registered peer endpoints
-            if (_punchTargets.Count > 0 && now >= _nextPunchPulseTime)
+            // Periodic hole-punch pulses to registered peer endpoints (UDP mode only)
+            if (_punchTargets.Count > 0 && ActiveTransport == TransportMode.AutoUdp && now >= _nextPunchPulseTime)
             {
                 _nextPunchPulseTime = now + 0.45;
                 byte[] punchPkt = UdpPacket.BuildPunchHello();
@@ -513,8 +1175,8 @@ namespace IronSight.Networking
                 foreach (string k in expired) _punchTargets.Remove(k);
             }
 
-            // Periodic STUN keepalive while hosting or waiting to connect so router keeps NAT pinhole open
-            if ((Role == NetworkRole.Host || (Role == NetworkRole.Client && !IsConnectedToHost)) && now >= _nextStunKeepaliveTime)
+            // Periodic STUN keepalive while hosting or waiting to connect via UDP
+            if (_socket != null && (Role == NetworkRole.Host || (Role == NetworkRole.Client && ActiveTransport == TransportMode.AutoUdp && !IsConnectedToHost)) && now >= _nextStunKeepaliveTime)
             {
                 _nextStunKeepaliveTime = now + 12.0;
                 ProbeStunOnActiveSocket();
@@ -524,13 +1186,15 @@ namespace IronSight.Networking
             {
                 if (!IsConnectedToHost)
                 {
+                    if (_tcpStreamConnecting) return;
+
                     if (_isConnecting && now >= _nextConnectRetryTime)
                     {
                         if (_connectAttempts >= MaxConnectAttemptCount)
                         {
                             string msg = IsSymmetricNat
-                                ? "Timed out (Symmetric NAT/CGNAT detected — use UPnP/Port Forward or Radmin VPN / ZeroTier!)."
-                                : "Connection timed out. Use Host's LAN IP on same Wi-Fi, or exchange STUN IP:Port + PUNCH NAT online.";
+                                ? "Timed out (Symmetric NAT/CGNAT detected — use RELAY CODE tab, Direct TCP + Playit/Tunnel, or Mesh VPN!)."
+                                : "Connection timed out. Check firewall, Host port, or switch Transport to TCP / RELAY CODE.";
                             _isConnecting = false;
                             _connectAttempts = 0;
                             OnDisconnected?.Invoke(msg);
@@ -677,11 +1341,13 @@ namespace IronSight.Networking
 
                 ushort targetKills = Core.GameManager.Instance != null ? (ushort)Core.GameManager.Instance.TargetKills : (ushort)15;
                 MatchMode mode = Core.GameManager.Instance != null ? Core.GameManager.Instance.Mode : MatchMode.Deathmatch;
+                byte mapByte = Core.GameManager.Instance != null ? (byte)Core.GameManager.Instance.CurrentMap : (byte)0;
+                byte todByte = Core.GameManager.Instance != null ? (byte)Core.GameManager.Instance.CurrentTimeOfDay : (byte)1;
 
                 if (_peersByEndpoint.TryGetValue(epKey, out RemotePeerInfo existing))
                 {
                     existing.LastHeardTime = now;
-                    SendReliable(UdpPacket.BuildConnectAccept(NextSeq(), existing.PlayerId, targetKills, mode, 1, Core.GameSettings.PlayerName), sender);
+                    SendReliable(UdpPacket.BuildConnectAccept(NextSeq(), existing.PlayerId, targetKills, mode, 1, Core.GameSettings.PlayerName, mapByte, todByte), sender);
                     return;
                 }
 
@@ -706,7 +1372,7 @@ namespace IronSight.Networking
                 _peersByEndpoint[epKey] = info;
                 _peersById[newId] = info;
 
-                SendReliable(UdpPacket.BuildConnectAccept(NextSeq(), newId, targetKills, mode, 1, Core.GameSettings.PlayerName), sender);
+                SendReliable(UdpPacket.BuildConnectAccept(NextSeq(), newId, targetKills, mode, 1, Core.GameSettings.PlayerName, mapByte, todByte), sender);
                 OnPeerConnected?.Invoke(info);
                 return;
             }
@@ -794,13 +1460,19 @@ namespace IronSight.Networking
                     MatchMode mode = (MatchMode)br.ReadByte();
                     byte hostId = br.ReadByte();
                     string hostName = br.ReadString();
+                    Core.ArenaMapId mapId = br.BaseStream.Position < br.BaseStream.Length
+                        ? (Core.ArenaMapId)br.ReadByte()
+                        : Core.ArenaMapId.SakuraRiverfront;
+                    Core.MatchTimeOfDay tod = br.BaseStream.Position < br.BaseStream.Length
+                        ? (Core.MatchTimeOfDay)br.ReadByte()
+                        : Core.MatchTimeOfDay.Sunset;
 
                     LocalPlayerId = assignedId;
                     IsConnectedToHost = true;
                     _isConnecting = false;
                     _hostLastHeardTime = now;
                     LastStatusMessage = $"Connected to {sender}";
-                    OnConnectAccepted?.Invoke(assignedId, targetKills, mode, hostId, hostName);
+                    OnConnectAccepted?.Invoke(assignedId, targetKills, mode, hostId, hostName, mapId, tod);
                     break;
                 }
 
@@ -956,6 +1628,34 @@ namespace IronSight.Networking
                     OnWeaponDropPickupGranted?.Invoke(pid, dropId, w);
                     break;
                 }
+
+                case PacketType.WorldShotEffect:
+                {
+                    byte shooterId = br.ReadByte();
+                    WeaponId w = (WeaponId)br.ReadByte();
+                    Vector3 origin = UdpPacket.ReadVector3(br);
+                    Vector3 dir = UdpPacket.ReadVector3(br);
+                    Vector3 hitEnd = UdpPacket.ReadVector3(br);
+                    bool drawTracer = br.ReadBoolean();
+                    OnWorldShotEffect?.Invoke(shooterId, w, origin, dir, hitEnd, drawTracer);
+                    break;
+                }
+
+                case PacketType.RocketExplosion:
+                {
+                    byte shooterId = br.ReadByte();
+                    Vector3 pos = UdpPacket.ReadVector3(br);
+                    Vector3 normal = UdpPacket.ReadVector3(br);
+                    OnRocketExplosion?.Invoke(shooterId, pos, normal);
+                    break;
+                }
+
+                case PacketType.PropDestroyed:
+                {
+                    ushort propId = br.ReadUInt16();
+                    OnPropDestroyed?.Invoke(propId);
+                    break;
+                }
             }
         }
 
@@ -1089,6 +1789,38 @@ namespace IronSight.Networking
             }
         }
 
+        public void BroadcastWorldShotEffect(byte shooterId, WeaponId weapon, Vector3 origin, Vector3 dir, Vector3 hitEnd, bool drawTracer)
+        {
+            if (Role != NetworkRole.Host || _peersById.Count == 0) return;
+            byte[] pkt = UdpPacket.BuildWorldShotEffect(shooterId, weapon, origin, dir, hitEnd, drawTracer);
+            foreach (RemotePeerInfo peer in _peersById.Values)
+            {
+                SendRaw(pkt, peer.EndPoint);
+            }
+        }
+
+        public void BroadcastRocketExplosion(byte shooterId, Vector3 impactPos, Vector3 normal)
+        {
+            if (Role != NetworkRole.Host || _peersById.Count == 0) return;
+            foreach (RemotePeerInfo peer in _peersById.Values)
+            {
+                uint seq = NextSeq();
+                byte[] pkt = UdpPacket.BuildRocketExplosion(seq, shooterId, impactPos, normal);
+                SendReliable(pkt, seq, peer.EndPoint);
+            }
+        }
+
+        public void BroadcastPropDestroyed(ushort propId)
+        {
+            if (Role != NetworkRole.Host || _peersById.Count == 0) return;
+            foreach (RemotePeerInfo peer in _peersById.Values)
+            {
+                uint seq = NextSeq();
+                byte[] pkt = UdpPacket.BuildPropDestroyed(seq, propId);
+                SendReliable(pkt, seq, peer.EndPoint);
+            }
+        }
+
         private void SendConnectRequest()
         {
             _connectAttempts++;
@@ -1150,10 +1882,49 @@ namespace IronSight.Networking
 
         private void SendRaw(byte[] data, IPEndPoint target)
         {
-            if (_socket == null || target == null) return;
+            if (data == null || data.Length == 0 || target == null) return;
             try
             {
-                _socket.SendTo(data, data.Length, SocketFlags.None, target);
+                if (_relayConn != null && IsRelaySyntheticEndpoint(target, out ushort relaySlot))
+                {
+                    byte[] frame = BuildFramedPacket(data, relaySlot, includeRelaySlot: true);
+                    lock (_relayConn.WriteLock)
+                    {
+                        _relayConn.Stream?.Write(frame, 0, frame.Length);
+                    }
+                    return;
+                }
+
+                if (_tcpPeers.TryGet(target.ToString(), out TcpConnState peerConn))
+                {
+                    byte[] frame = BuildFramedPacket(data);
+                    lock (peerConn.WriteLock)
+                    {
+                        peerConn.Stream?.Write(frame, 0, frame.Length);
+                    }
+                    return;
+                }
+
+                if (_directTcpClient != null && Role == NetworkRole.Client && ActiveTransport == TransportMode.DirectTcp)
+                {
+                    byte[] frame = BuildFramedPacket(data);
+                    lock (_directTcpClient.WriteLock)
+                    {
+                        _directTcpClient.Stream?.Write(frame, 0, frame.Length);
+                    }
+                    return;
+                }
+
+                if (target.AddressFamily == AddressFamily.InterNetworkV6 && _socketV6 != null)
+                {
+                    _socketV6.SendTo(data, data.Length, SocketFlags.None, target);
+                    return;
+                }
+
+                if (_socket != null)
+                {
+                    _socket.SendTo(data, data.Length, SocketFlags.None, target);
+                }
             }
             catch
             {

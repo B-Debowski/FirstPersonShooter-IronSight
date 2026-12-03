@@ -36,7 +36,10 @@ namespace IronSight.Networking
         WeaponDropSpawn = 17,
         WeaponDropPickupRequest = 18,
         WeaponDropPickupGranted = 19,
-        TeamChangeRequest = 20
+        TeamChangeRequest = 20,
+        WorldShotEffect = 21,
+        RocketExplosion = 22,
+        PropDestroyed = 23
     }
 
     public struct PlayerNetState
@@ -98,9 +101,17 @@ namespace IronSight.Networking
             return ms.ToArray();
         }
 
-        public static byte[] BuildConnectAccept(uint reliableSeq, byte assignedId, ushort targetKills, MatchMode mode, byte hostId, string hostName)
+        public static byte[] BuildConnectAccept(
+            uint reliableSeq,
+            byte assignedId,
+            ushort targetKills,
+            MatchMode mode,
+            byte hostId,
+            string hostName,
+            byte mapId = 0,
+            byte timeOfDay = 1)
         {
-            using var ms = new MemoryStream(64);
+            using var ms = new MemoryStream(68);
             using var bw = new BinaryWriter(ms, Encoding.UTF8);
             WriteHeader(bw, PacketType.ConnectAccept, reliableSeq);
             bw.Write(assignedId);
@@ -108,6 +119,8 @@ namespace IronSight.Networking
             bw.Write((byte)mode);
             bw.Write(hostId);
             bw.Write(hostName ?? "Host");
+            bw.Write(mapId);
+            bw.Write(timeOfDay);
             return ms.ToArray();
         }
 
@@ -394,6 +407,40 @@ namespace IronSight.Networking
             using var bw = new BinaryWriter(ms, Encoding.UTF8);
             WriteHeader(bw, PacketType.TeamChangeRequest, reliableSeq);
             bw.Write(desiredTeam);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildWorldShotEffect(byte shooterId, WeaponId weapon, Vector3 origin, Vector3 dir, Vector3 hitEnd, bool drawTracer)
+        {
+            using var ms = new MemoryStream(52);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.WorldShotEffect, 0);
+            bw.Write(shooterId);
+            bw.Write((byte)weapon);
+            WriteVector3(bw, origin);
+            WriteVector3(bw, dir);
+            WriteVector3(bw, hitEnd);
+            bw.Write(drawTracer);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildRocketExplosion(uint reliableSeq, byte shooterId, Vector3 pos, Vector3 normal)
+        {
+            using var ms = new MemoryStream(36);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.RocketExplosion, reliableSeq);
+            bw.Write(shooterId);
+            WriteVector3(bw, pos);
+            WriteVector3(bw, normal);
+            return ms.ToArray();
+        }
+
+        public static byte[] BuildPropDestroyed(uint reliableSeq, ushort propId)
+        {
+            using var ms = new MemoryStream(16);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            WriteHeader(bw, PacketType.PropDestroyed, reliableSeq);
+            bw.Write(propId);
             return ms.ToArray();
         }
 

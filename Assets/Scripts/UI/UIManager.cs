@@ -70,6 +70,7 @@ namespace IronSight.UI
         private GameObject _pausePanel;
         private GameObject _scoreboardPanel;
         private GameObject _matchOverPanel;
+        private GameObject _diagPanel;
 
         // Top Menu Tabs
         private Button _tabSoloBtn;
@@ -81,13 +82,23 @@ namespace IronSight.UI
         private Text _menuShowcaseGearText;
         private InputField _playerNameInput;
         private InputField _hostPortInput;
+        private InputField _hostRelayInput;
         private InputField _joinIpInput;
         private InputField _joinPortInput;
         private InputField _joinLocalPortInput;
+        private InputField _joinRoomCodeInput;
+        private GameObject _joinIpRow;
+        private GameObject _joinPortRow;
+        private GameObject _joinRoomRow;
+        private readonly Button[] _transportBtns = new Button[3];
+        private TransportMode _joinTransport = TransportMode.AutoUdp;
         private Text _joinStunInfoText;
         private Text _connectingStatusText;
         private Text _connectingStunText;
         private Text _menuStatusText;
+        private Text _diagBodyText;
+        private bool _diagOpen;
+        private volatile string _pendingDiagText;
 
         private readonly Button[] _soloModeBtns = new Button[4];
         private GameObject _soloTeamRow;
@@ -116,6 +127,13 @@ namespace IronSight.UI
         private byte _hostTeam = 1;
         private byte _joinTeam = 2;
 
+        private ArenaMapId _selectedMap = ArenaMapId.SakuraRiverfront;
+        private MatchTimeOfDay _selectedTimeOfDay = MatchTimeOfDay.Sunset;
+        private readonly Button[] _soloMapBtns = new Button[2];
+        private readonly Button[] _soloTodBtns = new Button[3];
+        private readonly Button[] _hostMapBtns = new Button[2];
+        private readonly Button[] _hostTodBtns = new Button[3];
+
         // Armory & Cosmetics Shop controls
         private ShopTab _activeShopTab = ShopTab.WeaponSkins;
         private readonly Button[] _shopTabBtns = new Button[4];
@@ -142,9 +160,11 @@ namespace IronSight.UI
         private Text _qualityBtnText;
         private Text _crosshairBtnText;
         private Text _botDiffBtnText;
+        private Text _fpsLimitBtnText;
         private int _tempQuality;
         private int _tempCrosshairIdx;
         private int _tempBotDifficulty;
+        private int _tempTargetFps;
 
         // HUD elements
         private RectTransform[] _crosshairTicks = new RectTransform[4];
@@ -176,10 +196,10 @@ namespace IronSight.UI
         private GameObject _deathOverlay;
         private Text _deathReasonText;
         private Text _respawnCountdownText;
-        private Text _scoreboardBodyText;
+        private ScoreboardTableView _tabScoreboardTable;
+        private ScoreboardTableView _matchOverScoreboardTable;
         private Text _matchOverWinnerText;
         private Text _matchOverCoinsText;
-        private Text _matchOverBoardText;
         private Button _rematchBtn;
 
         // Laptop Capture & Event HUD
@@ -205,6 +225,10 @@ namespace IronSight.UI
         private bool _settingsOpen;
         private bool _guideOpen;
         private bool _shopOpen;
+        private int _lastShownMenuCoins = -1;
+        private float _nextSlowNetUiTime;
+        private float _nextScoreboardUiTime;
+        private float _nextAimLabelTime;
 
         public static UIManager EnsureInstance()
         {
@@ -226,6 +250,10 @@ namespace IronSight.UI
             DontDestroyOnLoad(gameObject);
 
             _font = ResolveUiFont();
+            GameSettings.EnsureLoaded();
+            _selectedMap = (ArenaMapId)Mathf.Clamp(GameSettings.LastMapIndex, 0, 1);
+            _selectedTimeOfDay = (MatchTimeOfDay)Mathf.Clamp(GameSettings.LastTimeOfDayIndex, 0, 2);
+
             EnsureEventSystem();
             BuildPreviewRig();
             BuildCanvas();
@@ -238,6 +266,7 @@ namespace IronSight.UI
             BuildPausePanel();
             BuildScoreboardPanel();
             BuildMatchOverPanel();
+            BuildDiagnosticsModal();
             RefreshSkinShopUi();
 
             if (UdpNetworkManager.Instance != null)
@@ -460,6 +489,8 @@ namespace IronSight.UI
                 new Vector2(0.76f, 0.08f), new Vector2(0.98f, 0.92f), new Vector2(4f, 0f), Vector2.zero,
                 () => { if (_soloMode != MatchMode.GunGame && _soloMode != MatchMode.LaptopCapture) { _soloKills = Mathf.Min(60, _soloKills + 5); RefreshModeSelectionUi(); } }, 20);
 
+            BuildMapAndTimeSelectors(_soloTabBody.transform, _soloMapBtns, _soloTodBtns);
+
             var spacer = new GameObject("Spacer");
             spacer.transform.SetParent(_soloTabBody.transform, false);
             spacer.AddComponent<LayoutElement>().flexibleHeight = 1f;
@@ -470,21 +501,24 @@ namespace IronSight.UI
                 {
                     ProceduralAudio.Instance?.PlayUiClick();
                     GameSettings.PlayerName = GameSettings.SanitizeName(_playerNameInput.text);
+                    GameSettings.LastMapIndex = (int)_selectedMap;
+                    GameSettings.LastTimeOfDayIndex = (int)_selectedTimeOfDay;
                     GameSettings.SaveAndApply();
-                    GameManager.Instance.StartSoloMatch(_soloBots, _soloKills, _soloMode, _soloTeam);
-                }, 19, true);
-            deploy.gameObject.AddComponent<LayoutElement>().preferredHeight = 56f;
+                    GameManager.Instance.StartSoloMatch(_soloBots, _soloKills, _soloMode, _soloTeam, _selectedMap, _selectedTimeOfDay);
+                }, 18, true);
+            deploy.gameObject.AddComponent<LayoutElement>().preferredHeight = 48f;
         }
 
         private void BuildHostTab(Transform parent)
         {
             _hostTabBody = CreateCleanVerticalTab(parent, "HostTab");
 
-            string lan = NatHelper.GetLocalLanIp();
+            int previewPort = GameSettings.LastPort > 0 ? GameSettings.LastPort : 7777;
+            string addrSummary = NatHelper.FormatHostAddressSummary(previewPort);
             Text info = UiStyleFactory.CreateText(_hostTabBody.transform, _font, "HostDesc",
-                $"LAN IP: {lan}  |  Auto UPnP & STUN discovery  |  Press [ESC] in match for NAT Punch",
-                14, FontStyle.Normal, AccentCyan, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, TextAnchor.MiddleLeft);
-            info.gameObject.AddComponent<LayoutElement>().preferredHeight = 26f;
+                $"YOUR IPs ({addrSummary})  |  Dual UDP + TCP Listener",
+                12, FontStyle.Bold, AccentCyan, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, TextAnchor.MiddleLeft);
+            info.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;
 
             BuildModePillGrid(_hostTabBody.transform, _hostModeBtns, m =>
             {
@@ -492,7 +526,6 @@ namespace IronSight.UI
                 RefreshModeSelectionUi();
             });
 
-            // Host Team Row — ONLY visible for TeamDeathmatch & LaptopCapture!
             _hostTeamRow = CreateSettingsRow(_hostTabBody.transform, "HostTeamRow", "HOST TEAM", out _);
             _hostTeamBtn = UiStyleFactory.CreateModernButton(_hostTeamRow.transform, _font, "HostTeamBtn", "BLUE TEAM",
                 TeamBlueCol, Color.white, new Vector2(0.42f, 0.08f), new Vector2(0.98f, 0.92f), Vector2.zero, Vector2.zero,
@@ -504,13 +537,27 @@ namespace IronSight.UI
                 }, 15, true);
             _hostTeamBtnText = _hostTeamBtn.GetComponentInChildren<Text>();
 
-            // Port row
-            GameObject portRow = CreateSettingsRow(_hostTabBody.transform, "HostPortRow", "UDP PORT", out _);
+            GameObject portRow = CreateSettingsRow(_hostTabBody.transform, "HostPortRow", "UDP + TCP PORT", out _);
             _hostPortInput = UiStyleFactory.CreateModernInput(portRow.transform, _font, "HostPort",
                 GameSettings.LastPort.ToString(), "7777",
+                new Vector2(0.42f, 0.08f), new Vector2(0.68f, 0.92f), Vector2.zero, Vector2.zero);
+            UiStyleFactory.CreateModernButton(portRow.transform, _font, "BtnCopyMyIps", "COPY IP",
+                BtnNeutralBg, AccentCyan, new Vector2(0.70f, 0.08f), new Vector2(0.98f, 0.92f), Vector2.zero, Vector2.zero,
+                () =>
+                {
+                    ProceduralAudio.Instance?.PlayUiClick();
+                    string best = NatHelper.GetPrimaryVpnIp() ?? NatHelper.GetLocalLanIp();
+                    int p = int.TryParse(_hostPortInput.text, out int parsed) ? parsed : 7777;
+                    string copyVal = best.Contains(":") ? $"[{best}]:{p}" : $"{best}:{p}";
+                    GUIUtility.systemCopyBuffer = copyVal;
+                    ShowConnectionStatus("Copied Host address -> " + copyVal, false);
+                }, 13);
+
+            GameObject relayRow = CreateSettingsRow(_hostTabBody.transform, "HostRelayRow", "RELAY (OPTIONAL)", out _);
+            _hostRelayInput = UiStyleFactory.CreateModernInput(relayRow.transform, _font, "HostRelay",
+                GameSettings.LastRelayServer, "CGNAT Relay (host:7778) or leave blank",
                 new Vector2(0.42f, 0.08f), new Vector2(0.98f, 0.92f), Vector2.zero, Vector2.zero);
 
-            // Bots & Goal row
             GameObject hBotsRow = CreateSettingsRow(_hostTabBody.transform, "HostBotsRow", "FILL BOTS", out _hostBotsLabel);
             UiStyleFactory.CreateModernButton(hBotsRow.transform, _font, "HBotsDec", "-", BtnNeutralBg, AccentCyan,
                 new Vector2(0.56f, 0.08f), new Vector2(0.76f, 0.92f), Vector2.zero, new Vector2(-4f, 0f),
@@ -527,39 +574,69 @@ namespace IronSight.UI
                 new Vector2(0.76f, 0.08f), new Vector2(0.98f, 0.92f), new Vector2(4f, 0f), Vector2.zero,
                 () => { if (_hostMode != MatchMode.GunGame && _hostMode != MatchMode.LaptopCapture) { _hostKills = Mathf.Min(60, _hostKills + 5); RefreshModeSelectionUi(); } }, 20);
 
+            BuildMapAndTimeSelectors(_hostTabBody.transform, _hostMapBtns, _hostTodBtns);
+
             var spacer = new GameObject("Spacer");
             spacer.transform.SetParent(_hostTabBody.transform, false);
             spacer.AddComponent<LayoutElement>().flexibleHeight = 1f;
 
-            Button hostBtn = UiStyleFactory.CreateModernButton(_hostTabBody.transform, _font, "StartHost", "LAUNCH UDP HOST SERVER",
-                new Color(0.76f, 0.45f, 0.10f, 1f), AccentAmber, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero,
-                OnStartHostClicked, 18, true);
-            hostBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 56f;
+            GameObject actionRow = UiStyleFactory.CreateFlatPanel(_hostTabBody.transform, "HostActionRow", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, Color.clear);
+            actionRow.AddComponent<LayoutElement>().preferredHeight = 46f;
+            UiStyleFactory.CreateModernButton(actionRow.transform, _font, "TestHostNet", "TEST NET",
+                BtnNeutralBg, AccentCyan, new Vector2(0f, 0f), new Vector2(0.28f, 1f), Vector2.zero, new Vector2(-5f, 0f),
+                () => RunConnectionTestFromUi(isHost: true), 14, true);
+            UiStyleFactory.CreateModernButton(actionRow.transform, _font, "StartHost", "LAUNCH HOST SERVER (UDP+TCP)",
+                new Color(0.76f, 0.45f, 0.10f, 1f), AccentAmber, new Vector2(0.30f, 0f), new Vector2(1f, 1f), new Vector2(5f, 0f), Vector2.zero,
+                OnStartHostClicked, 17, true);
         }
 
         private void BuildJoinTab(Transform parent)
         {
             _joinTabBody = CreateCleanVerticalTab(parent, "JoinTab");
+            _joinTransport = (TransportMode)Mathf.Clamp(GameSettings.PreferredTransport, 0, 2);
 
-            Text desc = UiStyleFactory.CreateText(_joinTabBody.transform, _font, "JoinDesc",
-                "Same Wi-Fi/LAN -> enter Host LAN IP (192.168...). Online -> exchange STUN IP:Port & PUNCH NAT (or Radmin VPN).", 13, FontStyle.Normal, AccentCyan,
-                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, TextAnchor.MiddleLeft);
-            desc.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
+            GameObject trRow = UiStyleFactory.CreateFlatPanel(_joinTabBody.transform, "TransportRow", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, Color.clear);
+            trRow.AddComponent<LayoutElement>().preferredHeight = 40f;
+            var hlg = trRow.AddComponent<HorizontalLayoutGroup>();
+            hlg.spacing = 8f;
+            hlg.childControlWidth = true;
+            hlg.childControlHeight = true;
+            hlg.childForceExpandWidth = true;
+            hlg.childForceExpandHeight = true;
 
-            GameObject ipRow = CreateSettingsRow(_joinTabBody.transform, "JoinIpRow", "HOST IP / DOMAIN", out _);
-            _joinIpInput = UiStyleFactory.CreateModernInput(ipRow.transform, _font, "JoinIp",
-                GameSettings.LastHostIp, "Host IP or IP:Port",
+            string[] trNames = { "AUTO UDP (LAN/P2P)", "DIRECT TCP (VPN/TUNNEL)", "RELAY ROOM CODE" };
+            for (int i = 0; i < 3; i++)
+            {
+                TransportMode modeVal = (TransportMode)i;
+                _transportBtns[i] = UiStyleFactory.CreateModernButton(trRow.transform, _font, "TrBtn_" + i,
+                    trNames[i], BtnNeutralBg, AccentCyan, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero,
+                    () =>
+                    {
+                        ProceduralAudio.Instance?.PlayUiClick();
+                        _joinTransport = modeVal;
+                        RefreshTransportUi();
+                    }, 12, true);
+            }
+
+            _joinIpRow = CreateSettingsRow(_joinTabBody.transform, "JoinIpRow", "HOST IP / DOMAIN", out _);
+            _joinIpInput = UiStyleFactory.CreateModernInput(_joinIpRow.transform, _font, "JoinIp",
+                GameSettings.LastHostIp, "LAN / VPN / Relay Server IP:Port",
                 new Vector2(0.42f, 0.08f), new Vector2(0.98f, 0.92f), Vector2.zero, Vector2.zero);
 
-            GameObject portRow = CreateSettingsRow(_joinTabBody.transform, "JoinPortRow", "HOST UDP PORT", out _);
-            _joinPortInput = UiStyleFactory.CreateModernInput(portRow.transform, _font, "JoinPort",
+            _joinPortRow = CreateSettingsRow(_joinTabBody.transform, "JoinPortRow", "SERVER PORT", out _);
+            _joinPortInput = UiStyleFactory.CreateModernInput(_joinPortRow.transform, _font, "JoinPort",
                 GameSettings.LastPort.ToString(), "7777",
                 new Vector2(0.42f, 0.08f), new Vector2(0.65f, 0.92f), Vector2.zero, Vector2.zero);
-            UiStyleFactory.CreateText(portRow.transform, _font, "LocPLbl", "MY LOCAL PORT:", 13, FontStyle.Bold, AccentCyan,
+            UiStyleFactory.CreateText(_joinPortRow.transform, _font, "LocPLbl", "MY LOCAL PORT:", 12, FontStyle.Bold, AccentCyan,
                 new Vector2(0.66f, 0f), new Vector2(0.84f, 1f), Vector2.zero, Vector2.zero, TextAnchor.MiddleRight);
-            _joinLocalPortInput = UiStyleFactory.CreateModernInput(portRow.transform, _font, "JoinLocalPort",
+            _joinLocalPortInput = UiStyleFactory.CreateModernInput(_joinPortRow.transform, _font, "JoinLocalPort",
                 "7778", "7778",
                 new Vector2(0.85f, 0.08f), new Vector2(0.98f, 0.92f), Vector2.zero, Vector2.zero);
+
+            _joinRoomRow = CreateSettingsRow(_joinTabBody.transform, "JoinRoomRow", "RELAY ROOM CODE", out _);
+            _joinRoomCodeInput = UiStyleFactory.CreateModernInput(_joinRoomRow.transform, _font, "JoinRoomCode",
+                GameSettings.LastRoomCode, "e.g. K7M9P2 (from Host)",
+                new Vector2(0.42f, 0.08f), new Vector2(0.98f, 0.92f), Vector2.zero, Vector2.zero);
 
             GameObject teamRow = CreateSettingsRow(_joinTabBody.transform, "JoinTeamRow", "TEAM (IF TEAM MODE)", out _);
             _joinTeamBtn = UiStyleFactory.CreateModernButton(teamRow.transform, _font, "JoinTeamBtn", "RED TEAM",
@@ -572,14 +649,13 @@ namespace IronSight.UI
                 }, 15, true);
             _joinTeamBtnText = _joinTeamBtn.GetComponentInChildren<Text>();
 
-            // Client NAT / STUN Diagnostic card right inside Join tab
             GameObject natCard = UiStyleFactory.CreateCard(_joinTabBody.transform, "JoinNatCard",
                 Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero,
                 new Color(0.07f, 0.095f, 0.145f, 0.96f), BorderSubtle);
-            natCard.AddComponent<LayoutElement>().preferredHeight = 76f;
+            natCard.AddComponent<LayoutElement>().preferredHeight = 72f;
 
             _joinStunInfoText = UiStyleFactory.CreateText(natCard.transform, _font, "JoinStunTxt",
-                "Click CHECK STUN to see your Public IP:Port before connecting.", 13, FontStyle.Bold, Color.white,
+                "Click TEST CONNECTION or CHECK STUN to inspect NAT & reachability.", 12, FontStyle.Bold, Color.white,
                 new Vector2(0f, 0f), new Vector2(0.66f, 1f), new Vector2(12f, 6f), new Vector2(-6f, -6f), TextAnchor.MiddleLeft);
 
             UiStyleFactory.CreateModernButton(natCard.transform, _font, "BtnProbeClientStun", "CHECK STUN",
@@ -591,7 +667,7 @@ namespace IronSight.UI
                     if (!UdpNetworkManager.Instance.PrepareClientPreBind(locPort, out string err))
                         ShowConnectionStatus(err, true);
                     RefreshJoinNatInfo();
-                }, 13);
+                }, 12);
 
             UiStyleFactory.CreateModernButton(natCard.transform, _font, "BtnCopyClientStun", "COPY MY STUN",
                 BtnNeutralBg, AccentAmber, new Vector2(0.67f, 0.10f), new Vector2(0.98f, 0.48f), Vector2.zero, Vector2.zero,
@@ -603,21 +679,70 @@ namespace IronSight.UI
                         GUIUtility.systemCopyBuffer = UdpNetworkManager.Instance.PublicEndPointText;
                         ShowConnectionStatus("Copied your STUN IP:Port -> " + UdpNetworkManager.Instance.PublicEndPointText, false);
                     }
-                }, 13);
+                }, 12);
 
             var spacer = new GameObject("Spacer");
             spacer.transform.SetParent(_joinTabBody.transform, false);
             spacer.AddComponent<LayoutElement>().flexibleHeight = 1f;
 
-            Button connectBtn = UiStyleFactory.CreateModernButton(_joinTabBody.transform, _font, "StartJoin", "CONNECT TO SERVER",
-                new Color(0.14f, 0.66f, 0.34f, 1f), AccentGreen, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero,
-                OnJoinClicked, 18, true);
-            connectBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 52f;
+            GameObject joinActionRow = UiStyleFactory.CreateFlatPanel(_joinTabBody.transform, "JoinActionRow", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, Color.clear);
+            joinActionRow.AddComponent<LayoutElement>().preferredHeight = 50f;
+            UiStyleFactory.CreateModernButton(joinActionRow.transform, _font, "TestJoinNet", "TEST CONNECTION",
+                BtnNeutralBg, AccentCyan, new Vector2(0f, 0f), new Vector2(0.32f, 1f), Vector2.zero, new Vector2(-5f, 0f),
+                () => RunConnectionTestFromUi(isHost: false), 14, true);
+            UiStyleFactory.CreateModernButton(joinActionRow.transform, _font, "StartJoin", "CONNECT TO SERVER",
+                new Color(0.14f, 0.66f, 0.34f, 1f), AccentGreen, new Vector2(0.34f, 0f), new Vector2(1f, 1f), new Vector2(5f, 0f), Vector2.zero,
+                OnJoinClicked, 17, true);
+
+            RefreshTransportUi();
+        }
+
+        private void RefreshTransportUi()
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                bool active = (int)_joinTransport == i;
+                UiStyleFactory.SetButtonTheme(_transportBtns[i],
+                    active ? new Color(0.14f, 0.36f, 0.52f, 1f) : BtnNeutralBg,
+                    active ? AccentAmber : BorderSubtle);
+            }
+
+            if (_joinPortRow != null) _joinPortRow.SetActive(_joinTransport != TransportMode.RelayRoom);
+            if (_joinRoomRow != null) _joinRoomRow.SetActive(_joinTransport == TransportMode.RelayRoom);
+            if (_joinIpRow != null)
+            {
+                Text lbl = _joinIpRow.GetComponentInChildren<Text>();
+                if (lbl != null)
+                {
+                    lbl.text = _joinTransport == TransportMode.RelayRoom ? "RELAY SERVER IP:PORT" : "HOST IP / DOMAIN";
+                }
+                if (_joinTransport == TransportMode.RelayRoom && string.IsNullOrWhiteSpace(_joinIpInput.text) && !string.IsNullOrWhiteSpace(GameSettings.LastRelayServer))
+                {
+                    _joinIpInput.text = GameSettings.LastRelayServer;
+                }
+            }
+            RefreshJoinNatInfo();
         }
 
         private void RefreshJoinNatInfo()
         {
             if (_joinStunInfoText == null || UdpNetworkManager.Instance == null) return;
+            if (_joinTransport == TransportMode.RelayRoom)
+            {
+                _joinStunInfoText.text =
+                    "<color=#38DE75>RELAY MODE:</color> Works even behind Symmetric NAT / CGNAT (mobile hotspot/LTE)!\n" +
+                    "Enter the Relay Server IP:7778 + 6-character Room Code generated by the Host.";
+                return;
+            }
+            if (_joinTransport == TransportMode.DirectTcp)
+            {
+                string vpn = NatHelper.GetPrimaryVpnIp();
+                _joinStunInfoText.text = string.IsNullOrEmpty(vpn)
+                    ? "<color=#2ED6F5>DIRECT TCP:</color> Best for LAN, Playit.gg TCP tunnel, port-forwarded TCP, or Mesh VPN (NetBird/Radmin/Tailscale)."
+                    : $"<color=#38DE75>VPN DETECTED ({vpn}):</color> Enter Host's VPN IP (e.g. 100.x / 26.x / 192.168.x) and Connect via TCP!";
+                return;
+            }
+
             UdpNetworkManager net = UdpNetworkManager.Instance;
             if (net.Role == NetworkRole.Client)
             {
@@ -628,18 +753,19 @@ namespace IronSight.UI
             }
             else
             {
+                string sum = NatHelper.FormatHostAddressSummary(7777);
                 _joinStunInfoText.text =
-                    "Online Hole Punch needs BOTH players' STUN IP:Port!\n" +
-                    "Click CHECK STUN, send your STUN to Host (for ESC -> PUNCH NAT), then CONNECT.";
+                    $"Interfaces: <color=#2ED6F5>{sum}</color>\n" +
+                    "Symmetric NAT? Switch to DIRECT TCP (VPN/Tunnel) or RELAY ROOM CODE!";
             }
         }
 
         private GameObject CreateCleanVerticalTab(Transform parent, string name)
         {
             GameObject go = UiStyleFactory.CreateFlatPanel(parent, name, Vector2.zero, Vector2.one,
-                new Vector2(20f, 16f), new Vector2(-20f, -16f), Color.clear);
+                new Vector2(18f, 10f), new Vector2(-18f, -10f), Color.clear);
             var vlg = go.AddComponent<VerticalLayoutGroup>();
-            vlg.spacing = 10f;
+            vlg.spacing = 6f;
             vlg.childControlWidth = true;
             vlg.childControlHeight = true;
             vlg.childForceExpandWidth = true;
@@ -650,7 +776,7 @@ namespace IronSight.UI
         private void BuildModePillGrid(Transform parent, Button[] outButtons, Action<MatchMode> onPick)
         {
             GameObject row = UiStyleFactory.CreateFlatPanel(parent, "ModePillRow", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, Color.clear);
-            row.AddComponent<LayoutElement>().preferredHeight = 52f;
+            row.AddComponent<LayoutElement>().preferredHeight = 42f;
             var hlg = row.AddComponent<HorizontalLayoutGroup>();
             hlg.spacing = 8f;
             hlg.childControlWidth = true;
@@ -667,7 +793,54 @@ namespace IronSight.UI
                     {
                         ProceduralAudio.Instance?.PlayUiClick();
                         onPick(captured);
-                    }, 14);
+                    }, 13);
+            }
+        }
+
+        private void BuildMapAndTimeSelectors(Transform parent, Button[] mapBtns, Button[] todBtns)
+        {
+            GameObject mapRow = CreateSettingsRow(parent, "MapSelectorRow", "ARENA MAP", out _);
+            mapRow.GetComponent<LayoutElement>().preferredHeight = 38f;
+            for (int i = 0; i < 2; i++)
+            {
+                ArenaMapId capturedMap = (ArenaMapId)i;
+                float x0 = 0.36f + i * 0.315f;
+                float x1 = x0 + 0.305f;
+                string label = GameSettings.MapDisplayNames[i].ToUpperInvariant();
+                mapBtns[i] = UiStyleFactory.CreateModernButton(mapRow.transform, _font, "MapBtn_" + i,
+                    label, BtnNeutralBg, AccentCyan,
+                    new Vector2(x0, 0.10f), new Vector2(x1, 0.90f), Vector2.zero, Vector2.zero,
+                    () =>
+                    {
+                        ProceduralAudio.Instance?.PlayUiClick();
+                        _selectedMap = capturedMap;
+                        GameSettings.LastMapIndex = (int)_selectedMap;
+                        GameSettings.SaveAndApply();
+                        RefreshModeSelectionUi();
+                        GameManager.Instance?.PreviewMenuEnvironment(_selectedMap, _selectedTimeOfDay);
+                    }, 12, true);
+            }
+
+            GameObject todRow = CreateSettingsRow(parent, "TimeSelectorRow", "TIME OF DAY", out _);
+            todRow.GetComponent<LayoutElement>().preferredHeight = 38f;
+            for (int i = 0; i < 3; i++)
+            {
+                MatchTimeOfDay capturedTod = (MatchTimeOfDay)i;
+                float x0 = 0.36f + i * 0.210f;
+                float x1 = x0 + 0.200f;
+                string label = GameSettings.TimeOfDayDisplayNames[i].ToUpperInvariant();
+                todBtns[i] = UiStyleFactory.CreateModernButton(todRow.transform, _font, "TodBtn_" + i,
+                    label, BtnNeutralBg, AccentAmber,
+                    new Vector2(x0, 0.10f), new Vector2(x1, 0.90f), Vector2.zero, Vector2.zero,
+                    () =>
+                    {
+                        ProceduralAudio.Instance?.PlayUiClick();
+                        _selectedTimeOfDay = capturedTod;
+                        GameSettings.LastTimeOfDayIndex = (int)_selectedTimeOfDay;
+                        GameSettings.SaveAndApply();
+                        RefreshModeSelectionUi();
+                        GameManager.Instance?.PreviewMenuEnvironment(_selectedMap, _selectedTimeOfDay);
+                    }, 12, true);
             }
         }
 
@@ -675,10 +848,10 @@ namespace IronSight.UI
         {
             GameObject row = UiStyleFactory.CreateCard(parent, name, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero,
                 new Color(0.08f, 0.11f, 0.16f, 0.90f), new Color(1f, 1f, 1f, 0.08f));
-            row.AddComponent<LayoutElement>().preferredHeight = 46f;
+            row.AddComponent<LayoutElement>().preferredHeight = 38f;
 
-            valueLabel = UiStyleFactory.CreateText(row.transform, _font, "Lbl", title, 16, FontStyle.Bold, Color.white,
-                new Vector2(0f, 0f), new Vector2(0.54f, 1f), new Vector2(14f, 0f), Vector2.zero, TextAnchor.MiddleLeft);
+            valueLabel = UiStyleFactory.CreateText(row.transform, _font, "Lbl", title, 14, FontStyle.Bold, Color.white,
+                new Vector2(0f, 0f), new Vector2(0.54f, 1f), new Vector2(12f, 0f), Vector2.zero, TextAnchor.MiddleLeft);
             return row;
         }
 
@@ -695,6 +868,24 @@ namespace IronSight.UI
                 UiStyleFactory.SetButtonTheme(_hostModeBtns[i],
                     hActive ? new Color(0.14f, 0.34f, 0.50f, 1f) : BtnNeutralBg,
                     hActive ? AccentAmber : BorderSubtle);
+            }
+
+            for (int i = 0; i < 2; i++)
+            {
+                bool mActive = (int)_selectedMap == i;
+                Color bg = mActive ? new Color(0.14f, 0.38f, 0.52f, 1f) : BtnNeutralBg;
+                Color br = mActive ? AccentCyan : BorderSubtle;
+                if (_soloMapBtns[i] != null) UiStyleFactory.SetButtonTheme(_soloMapBtns[i], bg, br);
+                if (_hostMapBtns[i] != null) UiStyleFactory.SetButtonTheme(_hostMapBtns[i], bg, br);
+            }
+
+            for (int i = 0; i < 3; i++)
+            {
+                bool tActive = (int)_selectedTimeOfDay == i;
+                Color bg = tActive ? new Color(0.36f, 0.25f, 0.12f, 1f) : BtnNeutralBg;
+                Color br = tActive ? AccentAmber : BorderSubtle;
+                if (_soloTodBtns[i] != null) UiStyleFactory.SetButtonTheme(_soloTodBtns[i], bg, br);
+                if (_hostTodBtns[i] != null) UiStyleFactory.SetButtonTheme(_hostTodBtns[i], bg, br);
             }
 
             // Completely hide team selection rows for non-team modes (Deathmatch & GunGame)
@@ -744,15 +935,18 @@ namespace IronSight.UI
         {
             ProceduralAudio.Instance?.PlayUiClick();
             GameSettings.PlayerName = GameSettings.SanitizeName(_playerNameInput.text);
+            GameSettings.LastMapIndex = (int)_selectedMap;
+            GameSettings.LastTimeOfDayIndex = (int)_selectedTimeOfDay;
             GameSettings.SaveAndApply();
 
             if (!int.TryParse(_hostPortInput.text, out int port))
             {
-                ShowConnectionStatus("Invalid UDP port number.", true);
+                ShowConnectionStatus("Invalid UDP/TCP port number.", true);
                 return;
             }
 
-            if (!GameManager.Instance.StartHostMatch(port, _hostBots, _hostKills, _hostMode, _hostTeam, out string err))
+            string relay = _hostRelayInput != null ? _hostRelayInput.text.Trim() : "";
+            if (!GameManager.Instance.StartHostMatch(port, _hostBots, _hostKills, _hostMode, _hostTeam, out string err, relay, _selectedMap, _selectedTimeOfDay))
             {
                 ShowConnectionStatus(err, true);
             }
@@ -764,18 +958,79 @@ namespace IronSight.UI
             GameSettings.PlayerName = GameSettings.SanitizeName(_playerNameInput.text);
             GameSettings.SaveAndApply();
 
-            if (!int.TryParse(_joinPortInput.text, out int port))
+            int port = 7777;
+            if (_joinTransport != TransportMode.RelayRoom && !int.TryParse(_joinPortInput.text, out port))
             {
-                ShowConnectionStatus("Invalid UDP port number.", true);
+                ShowConnectionStatus("Invalid port number.", true);
                 return;
             }
+            if (_joinTransport == TransportMode.RelayRoom) port = 7778;
 
             int localBindPort = (_joinLocalPortInput != null && int.TryParse(_joinLocalPortInput.text, out int lp)) ? lp : 7778;
-            ShowConnectionStatus("Connecting to UDP server...", false);
-            if (!GameManager.Instance.StartClientConnect(_joinIpInput.text, port, _joinTeam, out string err, localBindPort))
+            string roomCode = _joinRoomCodeInput != null ? _joinRoomCodeInput.text : "";
+            ShowConnectionStatus($"Connecting ({_joinTransport})...", false);
+            if (!GameManager.Instance.StartClientConnect(_joinIpInput.text, port, _joinTeam, out string err, localBindPort, _joinTransport, roomCode))
             {
                 ShowConnectionStatus(err, true);
             }
+        }
+
+        private void RunConnectionTestFromUi(bool isHost)
+        {
+            ProceduralAudio.Instance?.PlayUiClick();
+            _diagOpen = true;
+            if (_diagPanel != null) _diagPanel.SetActive(true);
+            if (_diagBodyText != null) _diagBodyText.text = "Running live network diagnostics (Adapters + Local UDP/TCP Loopback + STUN + UPnP + Target Probe)...\nPlease wait ~2 seconds.";
+
+            int testPort = isHost
+                ? (int.TryParse(_hostPortInput?.text, out int hp) ? hp : 7777)
+                : (int.TryParse(_joinPortInput?.text, out int jp) ? jp : 7777);
+            if (!isHost && _joinTransport == TransportMode.RelayRoom) testPort = 7778;
+
+            string targetHost = isHost ? (_hostRelayInput != null ? _hostRelayInput.text.Trim() : "") : (_joinIpInput != null ? _joinIpInput.text.Trim() : "");
+            if (targetHost == "127.0.0.1" && isHost) targetHost = "";
+
+            System.Threading.Tasks.Task.Run(async () =>
+            {
+                string report = await NatHelper.RunConnectionDiagnosticsAsync(testPort, targetHost, testPort);
+                _pendingDiagText = report;
+            });
+        }
+
+        private void BuildDiagnosticsModal()
+        {
+            _diagPanel = UiStyleFactory.CreateFlatPanel(_canvas.transform, "DiagnosticsModal",
+                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, new Color(0.02f, 0.03f, 0.05f, 0.84f));
+
+            GameObject card = UiStyleFactory.CreateCard(_diagPanel.transform, "DiagCard",
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(-410f, -290f), new Vector2(410f, 290f), CardBg, AccentCyan);
+
+            UiStyleFactory.CreateText(card.transform, _font, "DiagTitle", "CONNECTION DIAGNOSTICS", 26, FontStyle.Bold, AccentAmber,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -56f), new Vector2(-24f, -14f), TextAnchor.MiddleLeft);
+
+            _diagBodyText = UiStyleFactory.CreateText(card.transform, _font, "DiagBody", "", 15, FontStyle.Normal, Color.white,
+                Vector2.zero, Vector2.one, new Vector2(24f, 80f), new Vector2(-24f, -64f), TextAnchor.UpperLeft);
+
+            UiStyleFactory.CreateModernButton(card.transform, _font, "DiagCopy", "COPY REPORT",
+                BtnNeutralBg, AccentAmber, new Vector2(0.05f, 0f), new Vector2(0.47f, 0f), new Vector2(0f, 20f), new Vector2(0f, 66f),
+                () =>
+                {
+                    ProceduralAudio.Instance?.PlayUiClick();
+                    if (_diagBodyText != null)
+                        GUIUtility.systemCopyBuffer = _diagBodyText.text;
+                }, 15);
+
+            UiStyleFactory.CreateModernButton(card.transform, _font, "DiagClose", "CLOSE",
+                new Color(0.28f, 0.12f, 0.14f, 1f), AccentRed, new Vector2(0.53f, 0f), new Vector2(0.95f, 0f), new Vector2(0f, 20f), new Vector2(0f, 66f),
+                () =>
+                {
+                    ProceduralAudio.Instance?.PlayUiClick();
+                    _diagOpen = false;
+                    _diagPanel.SetActive(false);
+                }, 15);
+
+            _diagPanel.SetActive(false);
         }
 
         public void ShowConnectionStatus(string msg, bool isError)
@@ -929,6 +1184,7 @@ namespace IronSight.UI
             _shopStatusText.text = "Select any Weapon Skin, Character Suit (try Cow Costume!), Hat, or Glasses!";
             _shopOpen = true;
             _shopPanel.SetActive(true);
+            _previewRig?.SetActive(true);
             RebuildShopList();
             RefreshSkinShopUi();
         }
@@ -1117,7 +1373,12 @@ namespace IronSight.UI
         {
             EconomyManager.EnsureLoaded();
             if (_shopCoinsText != null) _shopCoinsText.text = $"BALANCE: {EconomyManager.Coins} $";
-            _previewRig?.RefreshPreview();
+            if (_previewRig != null)
+            {
+                if (_shopOpen && !_previewRig.gameObject.activeSelf)
+                    _previewRig.SetActive(true);
+                _previewRig.RefreshPreview();
+            }
 
             string gearSummary =
                 $"<color=#FFB830>WEAPON:</color> {EconomyManager.GetEquippedSkin().DisplayName}\n" +
@@ -1137,12 +1398,12 @@ namespace IronSight.UI
                 Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, new Color(0.02f, 0.03f, 0.05f, 0.82f));
             GameObject card = UiStyleFactory.CreateCard(_settingsPanel.transform, "SettingsCard",
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(-410f, -395f), new Vector2(410f, 395f), CardBg, BorderSubtle);
+                new Vector2(-410f, -422f), new Vector2(410f, 422f), CardBg, BorderSubtle);
 
             UiStyleFactory.CreateText(card.transform, _font, "Title", "SETTINGS", 30, FontStyle.Bold, AccentAmber,
                 new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(28f, -64f), new Vector2(-28f, -16f), TextAnchor.MiddleLeft);
 
-            float y = -82f;
+            float y = -78f;
             _sensSlider = CreateSliderRow(card.transform, "Mouse Sensitivity", 0.2f, 5.0f, ref y, out _sensValText,
                 v => { _sensValText.text = v.ToString("0.00"); });
             _invertYToggle = CreateToggleRow(card.transform, "Invert Y-Axis", ref y);
@@ -1168,7 +1429,7 @@ namespace IronSight.UI
                     _qualityBtnText.text = QualitySettings.names[_tempQuality];
                 }, 15);
             _qualityBtnText = qBtn.GetComponentInChildren<Text>();
-            y -= 52f;
+            y -= 50f;
 
             UiStyleFactory.CreateText(card.transform, _font, "ChLbl", "Crosshair Color", 17, FontStyle.Bold, Color.white,
                 new Vector2(0f, 1f), new Vector2(0.45f, 1f), new Vector2(28f, y - 38f), new Vector2(0f, y), TextAnchor.MiddleLeft);
@@ -1181,7 +1442,7 @@ namespace IronSight.UI
                     _crosshairBtnText.text = GameSettings.CrosshairColorNames[_tempCrosshairIdx];
                 }, 15);
             _crosshairBtnText = cBtn.GetComponentInChildren<Text>();
-            y -= 52f;
+            y -= 50f;
 
             UiStyleFactory.CreateText(card.transform, _font, "BotDiffLbl", "Bot Difficulty", 17, FontStyle.Bold, Color.white,
                 new Vector2(0f, 1f), new Vector2(0.45f, 1f), new Vector2(28f, y - 38f), new Vector2(0f, y), TextAnchor.MiddleLeft);
@@ -1194,6 +1455,19 @@ namespace IronSight.UI
                     _botDiffBtnText.text = GameSettings.BotDifficultyNames[_tempBotDifficulty];
                 }, 15);
             _botDiffBtnText = bdBtn.GetComponentInChildren<Text>();
+            y -= 50f;
+
+            UiStyleFactory.CreateText(card.transform, _font, "FpsLimitLbl", "Frame Rate Limit", 17, FontStyle.Bold, Color.white,
+                new Vector2(0f, 1f), new Vector2(0.45f, 1f), new Vector2(28f, y - 38f), new Vector2(0f, y), TextAnchor.MiddleLeft);
+            Button fpsBtn = UiStyleFactory.CreateModernButton(card.transform, _font, "FpsLimitBtn", "90 FPS (Balanced)",
+                BtnNeutralBg, AccentGreen, new Vector2(0.48f, 1f), new Vector2(0.95f, 1f),
+                new Vector2(0f, y - 38f), new Vector2(-10f, y),
+                () =>
+                {
+                    _tempTargetFps = (_tempTargetFps + 1) % GameSettings.TargetFpsNames.Length;
+                    _fpsLimitBtnText.text = GameSettings.TargetFpsNames[_tempTargetFps];
+                }, 15);
+            _fpsLimitBtnText = fpsBtn.GetComponentInChildren<Text>();
 
             UiStyleFactory.CreateModernButton(card.transform, _font, "ResetDef", "RESET DEFAULTS",
                 new Color(0.30f, 0.16f, 0.16f, 1f), AccentRed,
@@ -1236,6 +1510,8 @@ namespace IronSight.UI
             _crosshairBtnText.text = GameSettings.CrosshairColorNames[_tempCrosshairIdx];
             _tempBotDifficulty = Mathf.Clamp(GameSettings.BotDifficultyIndex, 0, GameSettings.BotDifficultyNames.Length - 1);
             if (_botDiffBtnText != null) _botDiffBtnText.text = GameSettings.BotDifficultyNames[_tempBotDifficulty];
+            _tempTargetFps = Mathf.Clamp(GameSettings.TargetFpsIndex, 0, GameSettings.TargetFpsNames.Length - 1);
+            if (_fpsLimitBtnText != null) _fpsLimitBtnText.text = GameSettings.TargetFpsNames[_tempTargetFps];
         }
 
         private void SaveAndCloseSettings()
@@ -1251,6 +1527,7 @@ namespace IronSight.UI
             GameSettings.QualityLevel = _tempQuality;
             GameSettings.CrosshairColorIndex = _tempCrosshairIdx;
             GameSettings.BotDifficultyIndex = _tempBotDifficulty;
+            GameSettings.TargetFpsIndex = _tempTargetFps;
             GameSettings.SaveAndApply();
             _settingsOpen = false;
             _settingsPanel.SetActive(false);
@@ -1289,7 +1566,8 @@ namespace IronSight.UI
                 "  7. VX-47 Carbine   | 24 Body / 48 Head   | Range 115m  (NE & NW Courtyards)\n" +
                 "  8. Titan LMG       | 21 Body / 42 Head   | Range 105m  (North Mid Courtyard)\n" +
                 "  9. Valkyrie DMR    | 42 Body / 84 Head   | Range 140m  (East Red Bridge)\n" +
-                " 10. Longshot Mk.II  | 68 Body / 136 Head! | MAX 260m    (North Sniper Pagoda - 1-Tap!)";
+                " 10. Longshot Mk.II  | 68 Body / 136 Head! | MAX 260m    (North Sniper Pagoda - 1-Tap!)\n" +
+                " 11. RPG-7V Launcher | 135 Splash / 8.2m!  | Rocket 30m/s (NE High Watchtower!)";
 
             UiStyleFactory.CreateText(card.transform, _font, "GuideBody", body, 15, FontStyle.Normal, Color.white,
                 new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(28f, 82f), new Vector2(-28f, -66f), TextAnchor.UpperLeft);
@@ -1608,15 +1886,18 @@ namespace IronSight.UI
             if (net.Role == NetworkRole.Host)
             {
                 string natCol = net.IsSymmetricNat ? "#FF5252" : "#38DE75";
+                string relayLine = !string.IsNullOrEmpty(net.ActiveRelayRoomCode)
+                    ? $"RELAY CODE: <color=#38DE75>{net.ActiveRelayRoomCode}</color> @ {net.ActiveRelayServer}  |  "
+                    : (!string.IsNullOrEmpty(net.RelayStatusText) ? $"{net.RelayStatusText}  |  " : "");
                 _pauseNetInfoText.text =
-                    $"HOSTING UDP :{net.BoundPort}  |  Players: {GameManager.Instance.AllAvatars.Count}  |  LAN: {net.LocalLanIp}:{net.BoundPort}\n" +
-                    $"STUN Public: <color=#FFB830>{net.PublicEndPointText}</color>  |  {net.UpnpStatusText}\n" +
+                    $"HOSTING UDP+TCP :{net.BoundPort}  |  Players: {GameManager.Instance.AllAvatars.Count}  |  {net.VpnAndLanSummary}\n" +
+                    $"{relayLine}STUN: <color=#FFB830>{net.PublicEndPointText}</color>  |  {net.UpnpStatusText}\n" +
                     $"<color={natCol}>{net.NatTypeText}</color>";
             }
             else if (net.Role == NetworkRole.Client)
             {
                 _pauseNetInfoText.text =
-                    $"CONNECTED VIA UDP  |  Ping: {net.CurrentPingMs} ms\n" +
+                    $"CONNECTED ({net.ActiveTransport})  |  Ping: {net.CurrentPingMs} ms  |  Host: {net.TargetHostDisplay}\n" +
                     $"Your STUN: {net.PublicEndPointText}  |  {net.NatTypeText}";
             }
             else
@@ -1652,13 +1933,15 @@ namespace IronSight.UI
         {
             _scoreboardPanel = UiStyleFactory.CreateCard(_canvas.transform, "Scoreboard",
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(-420f, -260f), new Vector2(420f, 260f), HudGlassBg, BorderSubtle, false);
+                new Vector2(-450f, -290f), new Vector2(450f, 290f), HudGlassBg, BorderSubtle, false);
 
-            UiStyleFactory.CreateText(_scoreboardPanel.transform, _font, "SbTitle", "SCOREBOARD  (HEADSHOTS = 2x DAMAGE)", 22, FontStyle.Bold, AccentAmber,
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(20f, -54f), new Vector2(-20f, -12f), TextAnchor.MiddleCenter);
+            UiStyleFactory.CreateText(_scoreboardPanel.transform, _font, "SbTitle", "MATCH SCOREBOARD", 23, FontStyle.Bold, AccentAmber,
+                new Vector2(0f, 1f), new Vector2(0.60f, 1f), new Vector2(24f, -48f), new Vector2(0f, -10f), TextAnchor.MiddleLeft);
+            UiStyleFactory.CreateText(_scoreboardPanel.transform, _font, "SbSub", "HEADSHOT = 2x DMG  |  [TAB]", 13, FontStyle.Bold, AccentCyan,
+                new Vector2(0.55f, 1f), new Vector2(1f, 1f), new Vector2(0f, -48f), new Vector2(-24f, -10f), TextAnchor.MiddleRight);
 
-            _scoreboardBodyText = UiStyleFactory.CreateText(_scoreboardPanel.transform, _font, "SbBody", "", 18, FontStyle.Normal, Color.white,
-                Vector2.zero, Vector2.one, new Vector2(28f, 20f), new Vector2(-28f, -62f), TextAnchor.UpperLeft);
+            _tabScoreboardTable = BuildScoreboardTable(_scoreboardPanel.transform, "TabTable",
+                new Vector2(18f, 16f), new Vector2(-18f, -54f));
 
             _scoreboardPanel.SetActive(false);
         }
@@ -1668,28 +1951,28 @@ namespace IronSight.UI
         private void BuildMatchOverPanel()
         {
             _matchOverPanel = UiStyleFactory.CreateFlatPanel(_canvas.transform, "MatchOverModal",
-                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, new Color(0.02f, 0.03f, 0.05f, 0.82f));
+                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, new Color(0.02f, 0.03f, 0.05f, 0.84f));
             GameObject card = UiStyleFactory.CreateCard(_matchOverPanel.transform, "MatchOverCard",
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(-430f, -320f), new Vector2(430f, 320f), CardBg, AccentAmber);
+                new Vector2(-465f, -345f), new Vector2(465f, 345f), CardBg, AccentAmber);
 
-            _matchOverWinnerText = UiStyleFactory.CreateText(card.transform, _font, "WinnerTxt", "MATCH COMPLETE", 34, FontStyle.Bold, AccentAmber,
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -72f), new Vector2(-24f, -18f), TextAnchor.MiddleCenter);
+            _matchOverWinnerText = UiStyleFactory.CreateText(card.transform, _font, "WinnerTxt", "MATCH COMPLETE", 32, FontStyle.Bold, AccentAmber,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -66f), new Vector2(-24f, -14f), TextAnchor.MiddleCenter);
 
-            _matchOverCoinsText = UiStyleFactory.CreateText(card.transform, _font, "WinCoinsTxt", "", 21, FontStyle.Bold, AccentGreen,
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -108f), new Vector2(-24f, -74f), TextAnchor.MiddleCenter);
+            _matchOverCoinsText = UiStyleFactory.CreateText(card.transform, _font, "WinCoinsTxt", "", 19, FontStyle.Bold, AccentGreen,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(24f, -98f), new Vector2(-24f, -66f), TextAnchor.MiddleCenter);
 
-            _matchOverBoardText = UiStyleFactory.CreateText(card.transform, _font, "FinalBoard", "", 17, FontStyle.Normal, Color.white,
-                Vector2.zero, Vector2.one, new Vector2(32f, 102f), new Vector2(-32f, -118f), TextAnchor.UpperLeft);
+            _matchOverScoreboardTable = BuildScoreboardTable(card.transform, "FinalTable",
+                new Vector2(22f, 94f), new Vector2(-22f, -106f));
 
             _rematchBtn = UiStyleFactory.CreateModernButton(card.transform, _font, "BtnRematch", "PLAY AGAIN",
                 new Color(0.14f, 0.66f, 0.34f, 1f), AccentGreen,
-                new Vector2(0.12f, 0f), new Vector2(0.48f, 0f), new Vector2(0f, 24f), new Vector2(0f, 80f),
+                new Vector2(0.14f, 0f), new Vector2(0.48f, 0f), new Vector2(0f, 22f), new Vector2(0f, 76f),
                 () => { ProceduralAudio.Instance?.PlayUiClick(); GameManager.Instance.RestartOrRematch(); }, 16, true);
 
             UiStyleFactory.CreateModernButton(card.transform, _font, "BtnReturnMenu", "MAIN MENU",
                 new Color(0.14f, 0.44f, 0.60f, 1f), AccentCyan,
-                new Vector2(0.52f, 0f), new Vector2(0.88f, 0f), new Vector2(0f, 24f), new Vector2(0f, 80f),
+                new Vector2(0.52f, 0f), new Vector2(0.86f, 0f), new Vector2(0f, 22f), new Vector2(0f, 76f),
                 () => { ProceduralAudio.Instance?.PlayUiClick(); GameManager.Instance.LeaveMatchToMenu(); }, 16, true);
 
             _matchOverPanel.SetActive(false);
@@ -1706,40 +1989,55 @@ namespace IronSight.UI
             bool isConnecting = phase == MatchPhase.Connecting;
             bool inGame = phase == MatchPhase.Playing || phase == MatchPhase.Paused;
 
-            _mainMenuPanel.SetActive(inMenu && !_settingsOpen && !_guideOpen && !_shopOpen);
+            if (_pendingDiagText != null && _diagBodyText != null)
+            {
+                _diagBodyText.text = _pendingDiagText;
+                _pendingDiagText = null;
+            }
+
+            _mainMenuPanel.SetActive(inMenu && !_settingsOpen && !_guideOpen && !_shopOpen && !_diagOpen);
             if (_connectingPanel != null) _connectingPanel.SetActive(isConnecting);
             _hudPanel.SetActive(inGame);
-            _pausePanel.SetActive(phase == MatchPhase.Paused && !_settingsOpen && !_guideOpen && !_shopOpen);
+            _pausePanel.SetActive(phase == MatchPhase.Paused && !_settingsOpen && !_guideOpen && !_shopOpen && !_diagOpen);
             _matchOverPanel.SetActive(phase == MatchPhase.MatchOver);
 
             if (_previewRig != null)
             {
-                bool needPreview = (inMenu && !_settingsOpen && !_guideOpen) || _shopOpen;
+                bool needPreview = (inMenu && !_settingsOpen && !_guideOpen && !_diagOpen) || _shopOpen;
                 _previewRig.SetActive(needPreview);
             }
 
             if (inMenu)
             {
                 EconomyManager.EnsureLoaded();
-                _menuCoinsText.text = $"COINS: {EconomyManager.Coins} $";
-                RefreshJoinNatInfo();
+                if (_lastShownMenuCoins != EconomyManager.Coins)
+                {
+                    _lastShownMenuCoins = EconomyManager.Coins;
+                    _menuCoinsText.text = $"COINS: {_lastShownMenuCoins} $";
+                }
+                if (Time.unscaledTime >= _nextSlowNetUiTime)
+                {
+                    _nextSlowNetUiTime = Time.unscaledTime + 0.45f;
+                    RefreshJoinNatInfo();
+                }
             }
 
-            if (isConnecting && UdpNetworkManager.Instance != null)
+            if (isConnecting && UdpNetworkManager.Instance != null && Time.unscaledTime >= _nextSlowNetUiTime)
             {
+                _nextSlowNetUiTime = Time.unscaledTime + 0.25f;
                 UdpNetworkManager net = UdpNetworkManager.Instance;
                 _connectingStatusText.text =
-                    $"Target Host: <color=#FFB830>{net.TargetHostDisplay}</color>\n" +
-                    $"Sending handshake + hole-punch packets ({net.ConnectAttemptCount} / {UdpNetworkManager.MaxConnectAttemptCount})...";
+                    $"Target: <color=#FFB830>{net.TargetHostDisplay}</color>  [{net.ActiveTransport}]\n" +
+                    $"Connecting ({net.ConnectAttemptCount} / {UdpNetworkManager.MaxConnectAttemptCount})...";
                 string natCol = net.IsSymmetricNat ? "#FF5252" : "#38DE75";
                 _connectingStunText.text =
                     $"YOUR STUN IP:PORT: <color=#FFFFFF>{net.PublicEndPointText}</color>  (Local :{net.BoundPort})\n" +
-                    $"<color={natCol}>{net.NatTypeText}</color>\n" +
-                    $"<color=#B8C8D8><size=13>Tell the Host your STUN IP:Port so they can click ESC -> PUNCH NAT!</size></color>";
+                    $"<color={natCol}>{net.NatTypeText}</color>";
             }
 
-            if (phase == MatchPhase.Paused)
+            if (phase == MatchPhase.Paused && Time.unscaledTime >= _nextSlowNetUiTime)
             {
+                _nextSlowNetUiTime = Time.unscaledTime + 0.45f;
                 RefreshPauseNetInfo();
             }
 
@@ -1748,7 +2046,11 @@ namespace IronSight.UI
                 UpdateHud();
                 bool showBoard = Input.GetKey(KeyCode.Tab) && phase == MatchPhase.Playing;
                 _scoreboardPanel.SetActive(showBoard);
-                if (showBoard) _scoreboardBodyText.text = BuildScoreboardString();
+                if (showBoard && Time.unscaledTime >= _nextScoreboardUiTime)
+                {
+                    _nextScoreboardUiTime = Time.unscaledTime + 0.25f;
+                    RefreshScoreboardTable(_tabScoreboardTable);
+                }
             }
             else
             {
@@ -1761,7 +2063,11 @@ namespace IronSight.UI
                 _matchOverCoinsText.text = GameManager.Instance.LastWinCoinsAwarded > 0
                     ? $"+{GameManager.Instance.LastWinCoinsAwarded} $ VICTORY REWARD!  (TOTAL: {EconomyManager.Coins} $)"
                     : $"BALANCE: {EconomyManager.Coins} $";
-                _matchOverBoardText.text = BuildScoreboardString();
+                if (Time.unscaledTime >= _nextScoreboardUiTime)
+                {
+                    _nextScoreboardUiTime = Time.unscaledTime + 0.25f;
+                    RefreshScoreboardTable(_matchOverScoreboardTable);
+                }
                 bool canRematch = UdpNetworkManager.Instance.Role != NetworkRole.Client;
                 _rematchBtn.gameObject.SetActive(canRematch);
             }
@@ -2061,6 +2367,8 @@ namespace IronSight.UI
         private void UpdateAimTargetLabel(FirstPersonController ctrl, PlayerAvatar local)
         {
             if (_aimTargetText == null || ctrl.PlayerCamera == null || local == null) return;
+            if (Time.time < _nextAimLabelTime) return;
+            _nextAimLabelTime = Time.time + 0.066f; // ~15 Hz aim nameplate raycast check
 
             Transform camTr = ctrl.PlayerCamera.transform;
             RaycastHit[] hits = Physics.RaycastAll(camTr.position, camTr.forward, 130f, ~0, QueryTriggerInteraction.Ignore);
@@ -2121,8 +2429,167 @@ namespace IronSight.UI
             return sb.ToString();
         }
 
-        private string BuildScoreboardString()
+        private sealed class ScoreboardRowUi
         {
+            public GameObject RowObj;
+            public Image BgImg;
+            public Text RankTxt;
+            public GameObject CrownObj;
+            public Text NameTxt;
+            public Text TeamTxt;
+            public Text KillsTxt;
+            public Text DeathsTxt;
+            public Text KdTxt;
+            public Text PingTxt;
+        }
+
+        private sealed class ScoreboardTableView
+        {
+            public GameObject TeamBannerObj;
+            public Text BlueTeamText;
+            public GameObject BlueCrown;
+            public Text RedTeamText;
+            public GameObject RedCrown;
+            public Text TeamHeaderCol;
+            public readonly List<ScoreboardRowUi> Rows = new List<ScoreboardRowUi>(12);
+        }
+
+        private ScoreboardTableView BuildScoreboardTable(Transform parent, string name, Vector2 offsetMin, Vector2 offsetMax)
+        {
+            var view = new ScoreboardTableView();
+            GameObject root = UiStyleFactory.CreateFlatPanel(parent, name, Vector2.zero, Vector2.one, offsetMin, offsetMax, Color.clear);
+
+            // Team Standings Header Banner with Team Lead Crown
+            GameObject banner = UiStyleFactory.CreateCard(root.transform, "TeamBanner",
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, -44f), Vector2.zero,
+                new Color(0.07f, 0.10f, 0.15f, 0.94f), new Color(1f, 1f, 1f, 0.12f));
+            view.TeamBannerObj = banner;
+
+            GameObject blueBox = UiStyleFactory.CreateFlatPanel(banner.transform, "BlueHalf",
+                new Vector2(0f, 0f), new Vector2(0.49f, 1f), new Vector2(8f, 4f), new Vector2(-4f, -4f),
+                new Color(0.10f, 0.30f, 0.56f, 0.55f));
+            view.BlueCrown = CreateCrownIcon(blueBox.transform, "BlueCrown", new Vector2(22f, 0f), new Vector2(0f, 0.5f));
+            view.BlueTeamText = UiStyleFactory.CreateText(blueBox.transform, _font, "BlueTxt", "BLUE TEAM   0", 17, FontStyle.Bold,
+                new Color(0.45f, 0.85f, 1f), new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(40f, 0f), new Vector2(-12f, 0f), TextAnchor.MiddleCenter);
+
+            UiStyleFactory.CreateText(banner.transform, _font, "VsTxt", "VS", 14, FontStyle.Bold, AccentAmber,
+                new Vector2(0.46f, 0f), new Vector2(0.54f, 1f), Vector2.zero, Vector2.zero, TextAnchor.MiddleCenter);
+
+            GameObject redBox = UiStyleFactory.CreateFlatPanel(banner.transform, "RedHalf",
+                new Vector2(0.51f, 0f), new Vector2(1f, 1f), new Vector2(4f, 4f), new Vector2(-8f, -4f),
+                new Color(0.56f, 0.12f, 0.14f, 0.55f));
+            view.RedCrown = CreateCrownIcon(redBox.transform, "RedCrown", new Vector2(-22f, 0f), new Vector2(1f, 0.5f));
+            view.RedTeamText = UiStyleFactory.CreateText(redBox.transform, _font, "RedTxt", "0   RED TEAM", 17, FontStyle.Bold,
+                new Color(1f, 0.52f, 0.50f), new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(12f, 0f), new Vector2(-40f, 0f), TextAnchor.MiddleCenter);
+
+            // Column Header Strip
+            GameObject colHdr = UiStyleFactory.CreateFlatPanel(root.transform, "ColHeader",
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, -80f), new Vector2(0f, -50f),
+                new Color(0.11f, 0.16f, 0.24f, 0.96f));
+            CreateTableCellText(colHdr.transform, "H_Rank", "#", 13, FontStyle.Bold, AccentCyan, 0.00f, 0.07f, TextAnchor.MiddleCenter);
+            CreateTableCellText(colHdr.transform, "H_Name", "OPERATOR", 13, FontStyle.Bold, AccentCyan, 0.10f, 0.48f, TextAnchor.MiddleLeft);
+            view.TeamHeaderCol = CreateTableCellText(colHdr.transform, "H_Team", "TEAM", 13, FontStyle.Bold, AccentCyan, 0.48f, 0.62f, TextAnchor.MiddleCenter);
+            CreateTableCellText(colHdr.transform, "H_Kills", "KILLS", 13, FontStyle.Bold, AccentCyan, 0.62f, 0.72f, TextAnchor.MiddleCenter);
+            CreateTableCellText(colHdr.transform, "H_Deaths", "DEATHS", 13, FontStyle.Bold, AccentCyan, 0.72f, 0.82f, TextAnchor.MiddleCenter);
+            CreateTableCellText(colHdr.transform, "H_Kd", "K/D", 13, FontStyle.Bold, AccentCyan, 0.82f, 0.91f, TextAnchor.MiddleCenter);
+            CreateTableCellText(colHdr.transform, "H_Ping", "PING", 13, FontStyle.Bold, AccentCyan, 0.91f, 1.00f, TextAnchor.MiddleCenter);
+
+            // Rows container (12 reusable pooled rows)
+            GameObject rowsRoot = UiStyleFactory.CreateFlatPanel(root.transform, "RowsContainer",
+                Vector2.zero, Vector2.one, new Vector2(0f, 4f), new Vector2(0f, -84f),
+                new Color(0.04f, 0.06f, 0.09f, 0.65f));
+            var vlg = rowsRoot.AddComponent<VerticalLayoutGroup>();
+            vlg.spacing = 3f;
+            vlg.padding = new RectOffset(4, 4, 4, 4);
+            vlg.childControlWidth = true;
+            vlg.childControlHeight = true;
+            vlg.childForceExpandWidth = true;
+            vlg.childForceExpandHeight = false;
+
+            for (int i = 0; i < 12; i++)
+            {
+                GameObject rowObj = UiStyleFactory.CreateFlatPanel(rowsRoot.transform, $"SbRow_{i}",
+                    Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero,
+                    (i % 2 == 0) ? new Color(0.08f, 0.11f, 0.17f, 0.86f) : new Color(0.06f, 0.085f, 0.135f, 0.86f));
+                rowObj.AddComponent<LayoutElement>().preferredHeight = 31f;
+
+                var row = new ScoreboardRowUi
+                {
+                    RowObj = rowObj,
+                    BgImg = rowObj.GetComponent<Image>(),
+                    RankTxt = CreateTableCellText(rowObj.transform, "Rank", "", 14, FontStyle.Bold, Color.white, 0.00f, 0.07f, TextAnchor.MiddleCenter),
+                    NameTxt = CreateTableCellText(rowObj.transform, "Name", "", 15, FontStyle.Bold, Color.white, 0.11f, 0.48f, TextAnchor.MiddleLeft),
+                    TeamTxt = CreateTableCellText(rowObj.transform, "Team", "", 13, FontStyle.Bold, Color.white, 0.48f, 0.62f, TextAnchor.MiddleCenter),
+                    KillsTxt = CreateTableCellText(rowObj.transform, "Kills", "", 15, FontStyle.Bold, Color.white, 0.62f, 0.72f, TextAnchor.MiddleCenter),
+                    DeathsTxt = CreateTableCellText(rowObj.transform, "Deaths", "", 14, FontStyle.Normal, new Color(0.84f, 0.88f, 0.94f), 0.72f, 0.82f, TextAnchor.MiddleCenter),
+                    KdTxt = CreateTableCellText(rowObj.transform, "Kd", "", 14, FontStyle.Normal, AccentCyan, 0.82f, 0.91f, TextAnchor.MiddleCenter),
+                    PingTxt = CreateTableCellText(rowObj.transform, "Ping", "", 13, FontStyle.Bold, new Color(0.76f, 0.84f, 0.90f), 0.91f, 1.00f, TextAnchor.MiddleCenter)
+                };
+
+                var crownAnchor = new GameObject("CrownSlot");
+                crownAnchor.transform.SetParent(rowObj.transform, false);
+                var cRt = crownAnchor.AddComponent<RectTransform>();
+                cRt.anchorMin = new Vector2(0.068f, 0f);
+                cRt.anchorMax = new Vector2(0.105f, 1f);
+                cRt.offsetMin = Vector2.zero;
+                cRt.offsetMax = Vector2.zero;
+                row.CrownObj = CreateCrownIcon(crownAnchor.transform, "PlayerCrown", Vector2.zero, new Vector2(0.5f, 0.5f));
+                row.CrownObj.SetActive(false);
+
+                rowObj.SetActive(false);
+                view.Rows.Add(row);
+            }
+
+            return view;
+        }
+
+        private Text CreateTableCellText(Transform parent, string name, string initial, int size, FontStyle style, Color col, float xMin, float xMax, TextAnchor align)
+        {
+            return UiStyleFactory.CreateText(parent, _font, name, initial, size, style, col,
+                new Vector2(xMin, 0f), new Vector2(xMax, 1f), new Vector2(4f, 0f), new Vector2(-4f, 0f), align);
+        }
+
+        private static GameObject CreateCrownIcon(Transform parent, string name, Vector2 anchoredPos, Vector2 anchor)
+        {
+            var root = new GameObject(name);
+            root.transform.SetParent(parent, false);
+            var rt = root.AddComponent<RectTransform>();
+            rt.anchorMin = anchor;
+            rt.anchorMax = anchor;
+            rt.anchoredPosition = anchoredPos;
+            rt.sizeDelta = new Vector2(20f, 14f);
+
+            Color goldBright = new Color(1.00f, 0.84f, 0.18f, 1f);
+            Color goldBand = new Color(0.92f, 0.65f, 0.08f, 1f);
+            Color rubyJewel = new Color(1.00f, 0.25f, 0.25f, 1f);
+
+            CreateUiSpriteBox(root.transform, "Base", new Vector2(0f, -4f), new Vector2(18f, 4f), goldBand);
+            CreateUiSpriteBox(root.transform, "LeftSpike", new Vector2(-6.5f, 1f), new Vector2(4.2f, 9f), goldBright, 12f);
+            CreateUiSpriteBox(root.transform, "CenterSpike", new Vector2(0f, 2.2f), new Vector2(4.6f, 11.5f), goldBright, 0f);
+            CreateUiSpriteBox(root.transform, "RightSpike", new Vector2(6.5f, 1f), new Vector2(4.2f, 9f), goldBright, -12f);
+            CreateUiSpriteBox(root.transform, "CenterGem", new Vector2(0f, 0f), new Vector2(3.2f, 3.2f), rubyJewel, 45f);
+            return root;
+        }
+
+        private static void CreateUiSpriteBox(Transform parent, string name, Vector2 pos, Vector2 size, Color col, float rotZ = 0f)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+            if (Mathf.Abs(rotZ) > 0.01f) rt.localRotation = Quaternion.Euler(0f, 0f, rotZ);
+            Image img = go.AddComponent<Image>();
+            img.color = col;
+            img.raycastTarget = false;
+        }
+
+        private void RefreshScoreboardTable(ScoreboardTableView view)
+        {
+            if (view == null || GameManager.Instance == null) return;
+
             var list = new List<PlayerAvatar>(GameManager.Instance.AllAvatars);
             list.Sort((a, b) =>
             {
@@ -2131,33 +2598,82 @@ namespace IronSight.UI
             });
 
             bool showTeams = GameManager.Instance.IsTeamMode;
-            var sb = new System.Text.StringBuilder();
-            if (showTeams)
-                sb.AppendLine($"{"#",-3} {"TEAM",-5} {"OPERATOR",-20} {"KILLS",6} {"DEATHS",7} {"K/D",6} {"PING",6}");
-            else
-                sb.AppendLine($"{"#",-3} {"OPERATOR",-24} {"KILLS",6} {"DEATHS",7} {"K/D",6} {"PING",6}");
-            sb.AppendLine(new string('-', 62));
+            view.TeamBannerObj.SetActive(showTeams);
+            if (view.TeamHeaderCol != null) view.TeamHeaderCol.gameObject.SetActive(showTeams);
 
-            for (int i = 0; i < list.Count; i++)
+            if (showTeams)
             {
-                PlayerAvatar av = list[i];
-                if (av == null) continue;
-                float kd = av.Deaths == 0 ? av.Kills : (float)av.Kills / av.Deaths;
-                string pingStr = av.IsBot ? "BOT" : (av.IsLocal && UdpNetworkManager.Instance.Role == NetworkRole.Client
-                    ? UdpNetworkManager.Instance.CurrentPingMs + "ms"
-                    : av.PingMs + "ms");
-                string marker = av.IsLocal ? "*" : " ";
-                if (showTeams)
+                ushort bScore = GameManager.Instance.BlueScore;
+                ushort rScore = GameManager.Instance.RedScore;
+                string suffix = GameManager.Instance.Mode == MatchMode.LaptopCapture ? " LAPTOPS" : " KILLS";
+                view.BlueTeamText.text = $"BLUE TEAM: {bScore}{suffix}";
+                view.RedTeamText.text = $"{rScore}{suffix} :RED TEAM";
+                view.BlueCrown.SetActive(bScore > rScore);
+                view.RedCrown.SetActive(rScore > bScore);
+            }
+
+            int topKills = 0;
+            foreach (PlayerAvatar av in list)
+            {
+                if (av != null && av.Kills > topKills) topKills = av.Kills;
+            }
+
+            for (int i = 0; i < view.Rows.Count; i++)
+            {
+                ScoreboardRowUi row = view.Rows[i];
+                if (i >= list.Count || list[i] == null)
                 {
-                    string teamStr = av.Team == 1 ? "BLUE" : (av.Team == 2 ? "RED" : "-");
-                    sb.AppendLine($"{i + 1,-3} {teamStr,-5} {marker + av.PlayerName,-20} {av.Kills,6} {av.Deaths,7} {kd,6:0.00} {pingStr,6}");
+                    row.RowObj.SetActive(false);
+                    continue;
+                }
+
+                PlayerAvatar av = list[i];
+                row.RowObj.SetActive(true);
+                bool isLeader = topKills > 0 && av.Kills == topKills;
+
+                if (av.IsLocal)
+                {
+                    row.BgImg.color = isLeader
+                        ? new Color(0.24f, 0.22f, 0.10f, 0.94f)
+                        : new Color(0.11f, 0.24f, 0.36f, 0.92f);
+                }
+                else if (isLeader)
+                {
+                    row.BgImg.color = new Color(0.20f, 0.16f, 0.08f, 0.92f);
                 }
                 else
                 {
-                    sb.AppendLine($"{i + 1,-3} {marker + av.PlayerName,-24} {av.Kills,6} {av.Deaths,7} {kd,6:0.00} {pingStr,6}");
+                    row.BgImg.color = (i % 2 == 0)
+                        ? new Color(0.08f, 0.11f, 0.17f, 0.86f)
+                        : new Color(0.06f, 0.085f, 0.135f, 0.86f);
                 }
+
+                row.CrownObj.SetActive(isLeader);
+                row.RankTxt.text = (i + 1).ToString();
+                row.RankTxt.color = isLeader ? AccentAmber : Color.white;
+
+                row.NameTxt.text = av.IsLocal ? $"{av.PlayerName} (YOU)" : av.PlayerName;
+                row.NameTxt.color = av.IsLocal ? AccentGreen : (isLeader ? AccentAmber : Color.white);
+
+                row.TeamTxt.gameObject.SetActive(showTeams);
+                if (showTeams)
+                {
+                    row.TeamTxt.text = av.Team == 1 ? "BLUE" : (av.Team == 2 ? "RED" : "-");
+                    row.TeamTxt.color = av.Team == 1 ? TeamBlueCol : (av.Team == 2 ? TeamRedCol : Color.white);
+                }
+
+                row.KillsTxt.text = av.Kills.ToString();
+                row.KillsTxt.color = isLeader ? AccentAmber : Color.white;
+                row.DeathsTxt.text = av.Deaths.ToString();
+                float kd = av.Deaths == 0 ? av.Kills : (float)av.Kills / av.Deaths;
+                row.KdTxt.text = kd.ToString("0.00");
+
+                string pingStr = av.IsBot ? "BOT" : (av.IsLocal && UdpNetworkManager.Instance.Role == NetworkRole.Client
+                    ? UdpNetworkManager.Instance.CurrentPingMs + "ms"
+                    : (av.IsLocal && UdpNetworkManager.Instance.Role == NetworkRole.Solo ? "LOCAL" : av.PingMs + "ms"));
+                row.PingTxt.text = pingStr;
+                row.PingTxt.color = av.IsBot ? new Color(0.68f, 0.74f, 0.82f) : AccentGreen;
             }
-            return sb.ToString();
         }
 
         public void TriggerHitmarker(bool isHeadshot, int damage)

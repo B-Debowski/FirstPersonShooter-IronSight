@@ -504,14 +504,24 @@ namespace IronSight.Core
             WeaponSkinSpec skin = GetEquippedSkin();
             if (skin == null || skin.Id == "default" || gunRoot == null) return;
 
-            Material primaryMat = MaterialLibrary.GetSolid(
-                $"SkinPrim_{skin.Id}", skin.PrimaryTint, skin.Metallic, skin.Smoothness);
-            Material secondaryMat = MaterialLibrary.GetSolid(
-                $"SkinSec_{skin.Id}", skin.SecondaryTint, skin.Metallic * 0.7f, skin.Smoothness * 0.85f);
-            Material accentMat = MaterialLibrary.GetSolid(
+            Material primaryMat = skin.Id == "jade_bamboo"
+                ? MaterialLibrary.GetPbrSet($"SkinPrim_{skin.Id}", "bamboo_wall", new Vector2(2f, 2f), new Color(0.45f, 1.0f, 0.62f), skin.Metallic * 0.45f, skin.Smoothness, 0.9f)
+                : MaterialLibrary.GetPaintedMetalPbr($"SkinPrim_{skin.Id}", skin.PrimaryTint, skin.Metallic, skin.Smoothness);
+
+            Material secondaryMat = MaterialLibrary.GetPbrNormalTint(
+                $"SkinSec_{skin.Id}",
+                skin.SecondaryTint,
+                "fabric_leather_02",
+                new Vector2(3f, 3f),
+                skin.Metallic * 0.55f,
+                skin.Smoothness * 0.85f,
+                0.95f);
+
+            Material accentMat = MaterialLibrary.GetPaintedMetalPbr(
                 $"SkinAcc_{skin.Id}",
                 skin.AccentEmission == Color.clear ? skin.PrimaryTint : skin.AccentEmission,
-                0.5f, 0.8f,
+                0.55f,
+                0.82f,
                 skin.AccentEmission == Color.clear ? (Color?)null : skin.AccentEmission * 0.85f);
 
             foreach (Renderer r in gunRoot.GetComponentsInChildren<Renderer>(true))
