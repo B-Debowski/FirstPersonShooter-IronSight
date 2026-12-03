@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using IronSight.Weapons;
@@ -110,8 +112,20 @@ namespace IronSight.Networking
         {
             public TcpClient Client;
             public NetworkStream Stream;
+            public ClientWebSocket WebSocket;
+            public CancellationTokenSource WsCts;
+            public readonly ConcurrentQueue<byte[]> WsOutgoing = new ConcurrentQueue<byte[]>();
+            public readonly SemaphoreSlim WsSendSignal = new SemaphoreSlim(0);
             public IPEndPoint SyntheticOrRemoteEndPoint;
             public readonly object WriteLock = new object();
+
+            public void CloseQuietly()
+            {
+                try { WsCts?.Cancel(); } catch { }
+                try { WsSendSignal.Release(); } catch { }
+                try { WebSocket?.Abort(); WebSocket?.Dispose(); } catch { }
+                try { Client?.Close(); } catch { }
+            }
         }
 
         private Socket _socket;
@@ -429,7 +443,9 @@ namespace IronSight.Networking
                     error = "Enter a valid Relay Room Code (e.g. 6 characters from Host).";
                     return false;
                 }
-                if (!NatHelper.TryResolveEndPoint(hostAddress, 7778, out IPEndPoint relayEp, out error))
+                bool isWs = TryBuildWebSocketRelayUri(hostAddress, out Uri wsUri);
+                IPEndPoint relayEp = null;
+                if (!isWs && !NatHelper.TryResolveEndPoint(hostAddress, 7778, out relayEp, out error))
                     return false;
 
                 Shutdown();
@@ -449,7 +465,10 @@ namespace IronSight.Networking
                 _nextConnectRetryTime = 0;
                 _lastServerSnapshotTick = 0;
                 LastStatusMessage = $"Joining Relay room {cleanCode}...";
-                StartClientRelayAsync(relayEp, cleanCode);
+                if (isWs)
+                    StartWebSocketRelayAsync(wsUri, isHost: false, roomCode: cleanCode);
+                else
+                    StartClientRelayAsync(relayEp, cleanCode);
                 return true;
             }
 
@@ -606,7 +625,7 @@ namespace IronSight.Networking
             try { _directTcpClient?.Client?.Close(); } catch { }
             _directTcpClient = null;
 
-            try { _relayConn?.Client?.Close(); } catch { }
+            _relayConn?.CloseQuietly();
             _relayConn = null;
 
             _tcpPeers.CloseAll();
@@ -882,8 +901,212 @@ namespace IronSight.Networking
             }
         }
 
+        public static bool TryBuildWebSocketRelayUri(string raw, out Uri wsUri)
+        {
+            wsUri = null;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            string s = raw.Trim().Trim('"', '\'');
+
+            if (s.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                s = "wss://" + s.Substring(8);
+            else if (s.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                s = "ws://" + s.Substring(7);
+            else if (!s.StartsWith("wss://", StringComparison.OrdinalIgnoreCase) &&
+                     !s.StartsWith("ws://", StringComparison.OrdinalIgnoreCase))
+            {
+                string lower = s.ToLowerInvariant();
+                if (lower.Contains(".trycloudflare.com") || lower.Contains(".onrender.com") ||
+                    lower.Contains(".up.railway.app") || lower.Contains(".fly.dev"))
+                {
+                    s = "wss://" + s;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return Uri.TryCreate(s, UriKind.Absolute, out wsUri) &&
+                (wsUri.Scheme == "ws" || wsUri.Scheme == "wss");
+        }
+
+        private async void StartWebSocketRelayAsync(Uri wsUri, bool isHost, string roomCode)
+        {
+            var cts = new CancellationTokenSource();
+            var ws = new ClientWebSocket();
+            ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+
+            try
+            {
+                using (var connectTimeout = new CancellationTokenSource(7000))
+                using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, connectTimeout.Token))
+                {
+                    await ws.ConnectAsync(wsUri, linked.Token);
+                }
+
+                if (!_running)
+                {
+                    try { ws.Abort(); ws.Dispose(); } catch { }
+                    return;
+                }
+
+                string hello = isHost ? "HOST\n" : $"JOIN {roomCode}\n";
+                byte[] helloBytes = Encoding.UTF8.GetBytes(hello);
+                await ws.SendAsync(new ArraySegment<byte>(helloBytes), WebSocketMessageType.Text, true, cts.Token);
+
+                string reply = await ReceiveWebSocketTextLineAsync(ws, cts.Token);
+                if (string.IsNullOrEmpty(reply) || !reply.StartsWith("OK "))
+                {
+                    try { ws.Abort(); ws.Dispose(); } catch { }
+                    string errText = reply ?? "closed";
+                    if (isHost)
+                    {
+                        RelayStatusText = "Relay error: " + errText;
+                        OnNatInfoUpdated?.Invoke();
+                    }
+                    else if (_running)
+                    {
+                        _pendingAsyncDisconnectMsg = "Relay join failed: " + errText;
+                    }
+                    return;
+                }
+
+                var conn = new TcpConnState
+                {
+                    WebSocket = ws,
+                    WsCts = cts,
+                    SyntheticOrRemoteEndPoint = RelaySlotToEndPoint(0)
+                };
+                _relayConn = conn;
+
+                if (isHost)
+                {
+                    ActiveRelayRoomCode = reply.Substring(3).Trim().ToUpperInvariant();
+                    RelayStatusText = $"RELAY ROOM CODE: {ActiveRelayRoomCode}";
+                    OnNatInfoUpdated?.Invoke();
+                }
+                else
+                {
+                    _tcpStreamConnecting = false;
+                    _hostLastHeardTime = Time.realtimeSinceStartupAsDouble;
+                    _nextConnectRetryTime = 0;
+                }
+
+                _ = Task.Run(() => WebSocketSendLoopAsync(conn));
+                _ = Task.Run(() => WebSocketReceiveLoopAsync(conn, isHost));
+            }
+            catch (Exception ex)
+            {
+                try { ws.Abort(); ws.Dispose(); } catch { }
+                if (isHost)
+                {
+                    RelayStatusText = "Relay failed: " + ex.Message;
+                    OnNatInfoUpdated?.Invoke();
+                }
+                else if (_running)
+                {
+                    _pendingAsyncDisconnectMsg = "Relay error: " + ex.Message;
+                }
+            }
+        }
+
+        private static async Task<string> ReceiveWebSocketTextLineAsync(ClientWebSocket ws, CancellationToken ct)
+        {
+            byte[] buf = new byte[1024];
+            var ms = new MemoryStream(256);
+            while (!ct.IsCancellationRequested)
+            {
+                WebSocketReceiveResult res = await ws.ReceiveAsync(new ArraySegment<byte>(buf), ct);
+                if (res.MessageType == WebSocketMessageType.Close) return null;
+                if (res.Count > 0) ms.Write(buf, 0, res.Count);
+                if (res.EndOfMessage) break;
+                if (ms.Length > 1024) return null;
+            }
+            return ms.Length == 0 ? null : Encoding.UTF8.GetString(ms.ToArray()).Trim();
+        }
+
+        private static async Task WebSocketSendLoopAsync(TcpConnState conn)
+        {
+            try
+            {
+                while (conn.WebSocket != null && conn.WebSocket.State == WebSocketState.Open && !conn.WsCts.IsCancellationRequested)
+                {
+                    await conn.WsSendSignal.WaitAsync(conn.WsCts.Token);
+                    while (conn.WsOutgoing.TryDequeue(out byte[] frame))
+                    {
+                        if (conn.WebSocket == null || conn.WebSocket.State != WebSocketState.Open) return;
+                        await conn.WebSocket.SendAsync(new ArraySegment<byte>(frame), WebSocketMessageType.Binary, true, conn.WsCts.Token);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private async Task WebSocketReceiveLoopAsync(TcpConnState conn, bool isHost)
+        {
+            byte[] recvBuf = new byte[16384];
+            var msgStream = new MemoryStream(16384);
+            var streamAcc = new List<byte>(8192);
+            try
+            {
+                while (_running && conn.WebSocket != null && conn.WebSocket.State == WebSocketState.Open && !conn.WsCts.IsCancellationRequested)
+                {
+                    msgStream.SetLength(0);
+                    WebSocketReceiveResult res;
+                    do
+                    {
+                        res = await conn.WebSocket.ReceiveAsync(new ArraySegment<byte>(recvBuf), conn.WsCts.Token);
+                        if (res.MessageType == WebSocketMessageType.Close) return;
+                        if (res.Count > 0) msgStream.Write(recvBuf, 0, res.Count);
+                        if (msgStream.Length > 65536) return;
+                    }
+                    while (!res.EndOfMessage);
+
+                    if (res.MessageType != WebSocketMessageType.Binary) continue;
+                    byte[] rawChunk = msgStream.GetBuffer();
+                    int rawLen = (int)msgStream.Length;
+                    for (int i = 0; i < rawLen; i++) streamAcc.Add(rawChunk[i]);
+
+                    while (streamAcc.Count >= 4)
+                    {
+                        ushort slot = (ushort)(streamAcc[0] | (streamAcc[1] << 8));
+                        int payloadLen = streamAcc[2] | (streamAcc[3] << 8);
+                        if (payloadLen <= 0 || payloadLen > 8192) return;
+                        if (streamAcc.Count < 4 + payloadLen) break;
+
+                        byte[] payload = new byte[payloadLen];
+                        streamAcc.CopyTo(4, payload, 0, payloadLen);
+                        streamAcc.RemoveRange(0, 4 + payloadLen);
+
+                        IPEndPoint sender = isHost ? RelaySlotToEndPoint(slot) : RelaySlotToEndPoint(0);
+                        _inbox.Enqueue(new IncomingRaw
+                        {
+                            Data = payload,
+                            Length = payloadLen,
+                            Sender = sender
+                        });
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                conn.CloseQuietly();
+                if (_running && !isHost && Role == NetworkRole.Client && !IsConnectedToHost)
+                {
+                    _pendingAsyncDisconnectMsg = "Disconnected from Relay room.";
+                }
+            }
+        }
+
         private async void StartHostRelayAsync(string relayServer)
         {
+            if (TryBuildWebSocketRelayUri(relayServer, out Uri wsUri))
+            {
+                StartWebSocketRelayAsync(wsUri, isHost: true, roomCode: null);
+                return;
+            }
+
             if (!NatHelper.TryResolveEndPoint(relayServer, 7778, out IPEndPoint relayEp, out string err))
             {
                 RelayStatusText = "Relay invalid: " + err;
@@ -1888,9 +2111,17 @@ namespace IronSight.Networking
                 if (_relayConn != null && IsRelaySyntheticEndpoint(target, out ushort relaySlot))
                 {
                     byte[] frame = BuildFramedPacket(data, relaySlot, includeRelaySlot: true);
-                    lock (_relayConn.WriteLock)
+                    if (_relayConn.WebSocket != null)
                     {
-                        _relayConn.Stream?.Write(frame, 0, frame.Length);
+                        _relayConn.WsOutgoing.Enqueue(frame);
+                        _relayConn.WsSendSignal.Release();
+                    }
+                    else
+                    {
+                        lock (_relayConn.WriteLock)
+                        {
+                            _relayConn.Stream?.Write(frame, 0, frame.Length);
+                        }
                     }
                     return;
                 }

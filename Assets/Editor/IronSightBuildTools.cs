@@ -274,10 +274,12 @@ namespace IronSight.Editor
             if (!foundHead || !foundBody)
                 throw new Exception("Missing Head or Body hitbox on PlayerAvatar.");
 
-            // 5. Verify UdpPacket round-trips, real loopback UDP, and TCP/Relay framing loopback
+            // 5. Verify UdpPacket round-trips, real loopback UDP, TCP/Relay framing & WebSocket URI parsing
             VerifyUdpLoopback();
             if (!UdpNetworkManager.RunTcpFramingLoopbackSelfTest())
                 throw new Exception("TCP/Relay packet framing loopback self-test failed.");
+            if (!UdpNetworkManager.TryBuildWebSocketRelayUri("https://demo-tunnel.trycloudflare.com", out Uri testWsUri) || testWsUri.Scheme != "wss")
+                throw new Exception("TryBuildWebSocketRelayUri failed to normalize Cloudflare HTTPS/WSS URL.");
 
             // Clean up verification arena object before build
             GameObject arena = GameObject.Find("IronSightArena");

@@ -555,7 +555,7 @@ namespace IronSight.UI
 
             GameObject relayRow = CreateSettingsRow(_hostTabBody.transform, "HostRelayRow", "RELAY (OPTIONAL)", out _);
             _hostRelayInput = UiStyleFactory.CreateModernInput(relayRow.transform, _font, "HostRelay",
-                GameSettings.LastRelayServer, "CGNAT Relay (host:7778) or leave blank",
+                GameSettings.LastRelayServer, "wss://...trycloudflare.com or host:7778",
                 new Vector2(0.42f, 0.08f), new Vector2(0.98f, 0.92f), Vector2.zero, Vector2.zero);
 
             GameObject hBotsRow = CreateSettingsRow(_hostTabBody.transform, "HostBotsRow", "FILL BOTS", out _hostBotsLabel);
@@ -2156,7 +2156,12 @@ namespace IronSight.UI
                 string teamTag = GameManager.Instance.IsTeamMode ? (local.Team == 1 ? "[BLUE] " : "[RED] ") : "";
                 string modeTag = ShortModeNames[(int)mode];
                 if (net.Role == NetworkRole.Host)
-                    _netBadgeText.text = $"{teamTag}{modeTag}  |  HOST :{net.BoundPort}  |  [Z] PRONE  |  [F5] CAM";
+                {
+                    string roomSeg = !string.IsNullOrEmpty(net.ActiveRelayRoomCode)
+                        ? $"ROOM: {net.ActiveRelayRoomCode}"
+                        : (!string.IsNullOrEmpty(net.ActiveRelayServer) ? "RELAY..." : $"HOST :{net.BoundPort}");
+                    _netBadgeText.text = $"{teamTag}{modeTag}  |  {roomSeg}  |  [Z] PRONE  |  [F5] CAM";
+                }
                 else if (net.Role == NetworkRole.Client)
                     _netBadgeText.text = $"{teamTag}{modeTag}  |  PING: {net.CurrentPingMs}ms  |  [Z] PRONE  |  [F5] CAM";
                 else

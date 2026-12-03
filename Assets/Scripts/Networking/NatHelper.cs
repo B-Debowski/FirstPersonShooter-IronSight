@@ -498,10 +498,18 @@ namespace IronSight.Networking
             var upnp = await TryUpnpForwardUdpAsync(testPort, GetLocalLanIp());
             sb.AppendLine($"[4] ROUTER UPnP PORT-FORWARD (:{testPort}): {upnp.status}");
 
-            // 5. Optional Target TCP Probe
+            // 5. Optional Target TCP Probe (supports WebSocket wss:// / https:// Relay URLs as well)
             if (!string.IsNullOrWhiteSpace(targetHost))
             {
-                if (TryResolveEndPoint(targetHost, targetPort, out IPEndPoint targetEp, out string resolveErr))
+                string probeHost = targetHost;
+                int probePort = targetPort;
+                if (UdpNetworkManager.TryBuildWebSocketRelayUri(targetHost, out Uri wsUri))
+                {
+                    probeHost = wsUri.Host;
+                    probePort = wsUri.Port > 0 ? wsUri.Port : (wsUri.Scheme == "wss" ? 443 : 80);
+                }
+
+                if (TryResolveEndPoint(probeHost, probePort, out IPEndPoint targetEp, out string resolveErr))
                 {
                     var sw = System.Diagnostics.Stopwatch.StartNew();
                     bool tcpReachable = false;
@@ -540,11 +548,15 @@ namespace IronSight.Networking
             else if (st1 != null && st2 != null && st1.Port != st2.Port)
             {
                 sb.AppendLine("RECOMMENDATION: Your ISP uses Symmetric NAT/CGNAT! Direct UDP P2P is blocked by your ISP.");
-                sb.AppendLine("Use either: (A) RELAY CODE tab + Relay Server, (B) DIRECT TCP + Playit.gg/VPS tunnel, or (C) NetBird/Radmin VPN.");
+                sb.AppendLine("Use either: (A) RELAY CODE tab + Relay Server (wss:// or host:7778), (B) DIRECT TCP + Playit/Tunnel, or (C) Radmin/Tailscale VPN.");
+            }
+            else if (!upnp.ok)
+            {
+                sb.AppendLine("RECOMMENDATION: Router UPnP unavailable. On same Wi-Fi use LAN IP; online from LTE/other networks use RELAY ROOM CODE (wss:// or host:7778) or Mesh VPN.");
             }
             else
             {
-                sb.AppendLine("RECOMMENDATION: Connection looks healthy! On same Wi-Fi use LAN IP; online use TCP/UDP/Relay Code.");
+                sb.AppendLine("RECOMMENDATION: UPnP & NAT look open! On same Wi-Fi use LAN IP; online use DIRECT TCP / UDP / Relay Code.");
             }
 
             return sb.ToString();

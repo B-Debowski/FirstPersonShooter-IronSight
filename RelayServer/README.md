@@ -1,15 +1,18 @@
 # IronSight FPS — Room-Code Relay Server
 
-Zero-dependency Node.js TCP relay allowing players behind **Symmetric NAT / CGNAT** (mobile hotspots, LTE/5G, university/apartment routers) to connect using a simple **6-character Room Code** without port forwarding.
+Zero-dependency Node.js **TCP + WebSocket** relay allowing players behind **Symmetric NAT / CGNAT** (mobile hotspots, LTE/5G, strict routers) to host & join using a simple **6-character Room Code** without port forwarding or VPN.
 
-## Quick Run (Local / VPS / Free Cloud)
+## Quick Run (Local + Free Cloudflare Tunnel = Works Everywhere Over HTTPS/WSS!)
 
 ```bash
 cd RelayServer
-PORT=7778 node server.js
+node server.js
 ```
 
-Deployable in 1 minute to:
-- **VPS / Home PC with open TCP port 7778**: run `node server.js`
-- **Playit.gg**: forward local TCP `7778` via free Playit TCP tunnel -> paste the Playit `domain:port` into IronSight!
-- **Railway / Render / Fly.io**: deploy this folder using `Dockerfile` or `npm start` -> share the public TCP address `host:port`!
+Then expose it globally over encrypted WebSocket (`wss://`) in one command (no account needed):
+```bash
+cloudflared tunnel --url http://127.0.0.1:7778
+```
+Paste the printed `https://xxxx.trycloudflare.com` (or `wss://...`) URL into **RELAY (OPTIONAL)** when hosting and **RELAY URL** when joining with **RELAY ROOM CODE**!
+
+Or deploy `RelayServer/` to **Render / Railway / Fly.io** (`Dockerfile` / `node server.js`) and use `wss://your-app.onrender.com` — also supports direct TCP `host:7778`.
